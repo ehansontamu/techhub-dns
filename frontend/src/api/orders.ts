@@ -26,8 +26,8 @@ export const ordersApi = {
     return { items: safeArray<Order>(response.data?.items), total: response.data?.total ?? 0 };
   },
 
-  getOrder: async (orderId: string): Promise<OrderDetail> => {
-    const response = await apiClient.get<OrderDetail>(`/orders/${orderId}`);
+  getOrder: async (orderId: string, options?: { timeout: number }): Promise<OrderDetail> => {
+    const response = await apiClient.get<OrderDetail>(`/orders/${orderId}`, options);
     return response.data;
   },
 
@@ -191,7 +191,8 @@ export const ordersApi = {
     photos.forEach(photo => payload.append("photos", photo));
     if (skipReason) payload.append("skip_reason", skipReason);
       if (reusePhotos.length) payload.append("reuse_photos", JSON.stringify(reusePhotos));
-    const response = await apiClient.post<{ success: boolean; message: string; delivery_evidence: DeliveryEvidence }>(
+    const response = await apiClient.post<{ success: boolean; message: string; delivery_evidence: DeliveryEvidence;
+      proof_of_delivery_updated?: boolean; proof_of_delivery_pending?: boolean }>(
       `/orders/${orderId}/delivery-evidence/${recordId}/complete`, payload,
       { headers: { "Content-Type": "multipart/form-data" }, timeout: 10 * 60 * 1000 },
     );

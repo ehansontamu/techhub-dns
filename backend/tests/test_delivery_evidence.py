@@ -158,7 +158,7 @@ def test_photo_completion_and_no_local_archive(delivery, monkeypatch):
     assert list(path.iterdir()) == []
 
 
-def test_bundle_upload_failure_retains_signature_and_retries(delivery, monkeypatch):
+def test_bundle_upload_failure_preserves_confirmed_photos_and_retries(delivery, monkeypatch):
     db, order, record, service, path = delivery
     sharepoint = SharePoint(fail_on=3)
     monkeypatch.setattr("app.services.delivery_evidence_service.get_sharepoint_service", lambda: sharepoint)
@@ -167,13 +167,13 @@ def test_bundle_upload_failure_retains_signature_and_retries(delivery, monkeypat
     db.refresh(order)
     assert order.status == "in-delivery"
     assert order.signature_captured_at
-    assert current_evidence(order)["photos"] == []
+    assert len(current_evidence(order)["photos"]) == 2
     assert list(path.iterdir()) == []
     sharepoint.fail_on = None
     order, result = service.complete(order.id, record["id"], [photo("red"), photo("blue")], None, "runner@example.test")
     assert order.status == "delivered"
     assert len(result["photos"]) == 2
-    assert len(sharepoint.uploads) == 5
+    assert len(sharepoint.uploads) == 3  # retry rebuilds the bundle without reuploading photos
     assert len(PdfReader(io.BytesIO(sharepoint.uploads[-1][0])).pages) == 4
 
 
@@ -340,3 +340,54 @@ def test_additive_migration_preserves_existing_orders():
             revision["upgrade"]()
         assert connection.execute(text("SELECT id, delivery_evidence FROM orders")).one() == ("existing-order", None)
     engine.dispose()
+
+
+@pytest.mark.parametrize("size", [(64, 32), (32, 64)])
+def test_bundle_preserves_normalized_jpeg_and_photo_orientation(delivery, monkeypatch, size):
+    _db, order, record, service, _path = delivery
+    source = io.BytesIO()
+    Image.new("RGB", size, "blue").save(source, format="PNG")
+    content = source.getvalue()
+    _checksum, normalized = normalize_photo(FileStorage(io.BytesIO(content), filename="package.png"))
+    sharepoint = SharePoint()
+    monkeypatch.setattr("app.services.delivery_evidence_service.get_sharepoint_service", lambda: sharepoint)
+    service.complete(order.id, record["id"], [FileStorage(io.BytesIO(content), filename="package.png")], None, "runner")
+    pdf = PdfReader(io.BytesIO(sharepoint.uploads[-1][0]))
+    assert len(pdf.pages) == 3
+    page = pdf.pages[-1]
+    image = next(iter(page["/Resources"]["/XObject"].values())).get_object()
+    assert "/DCTDecode" in image["/Filter"]  # keep JPEG compression, avoiding expensive raw-pixel encoding
+    assert image.get_data() == normalized
+    assert (image["/Width"], image["/Height"]) == size
+    assert (float(page.mediabox.width) > float(page.mediabox.height)) == (size[0] > size[1])
+
+
+def test_delivery_route_persists_proof_job_without_waiting_for_inflow(delivery, monkeypatch):
+    from app.api.routes import orders as routes
+    from app.models.system_setting import SystemSetting
+    from app.services.delivery_proof_sync_service import QUEUE_PREFIX
+
+    db, order, record, _service, _path = delivery
+    order.inflow_sales_order_id = "sales-order-1"
+    order.inflow_data = {"inventoryStatus": "started"}
+    db.commit()
+    sharepoint = SharePoint()
+    monkeypatch.setattr("app.services.delivery_evidence_service.get_sharepoint_service", lambda: sharepoint)
+    monkeypatch.setattr(routes, "get_current_user_email", lambda: "runner@example.test")
+    monkeypatch.setattr(routes.broadcast_dedup, "request_broadcast", lambda *_args: None)
+    def reject_inflow(*_args, **_kwargs):
+        raise AssertionError("HTTP delivery response must not wait for Inflow")
+    monkeypatch.setattr(routes.InflowService, "update_proof_of_delivery_url_sync", reject_inflow)
+    @contextmanager
+    def get_db():
+        yield db
+    monkeypatch.setattr(routes, "get_db", get_db)
+    app = Flask(__name__)
+    with app.test_request_context(method="POST", json={"skip_reason": "Customer requested no photo"}):
+        response = routes.complete_delivery_evidence.__wrapped__(order.id, record["id"])
+    assert response.json["success"] is True
+    assert response.json["proof_of_delivery_pending"] is True
+    assert response.json["proof_of_delivery_updated"] is False
+    assert order.status == OrderStatus.DELIVERED.value
+    assert current_evidence(order)["completed_at"]
+    assert db.query(SystemSetting).filter_by(key=QUEUE_PREFIX + str(order.id)).one()

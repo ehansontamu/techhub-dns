@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ordersApi } from "../../api/orders";
@@ -127,4 +127,74 @@ describe("DeliveryPhotoStep", () => {
         expect(screen.getByRole("button", { name: "Complete delivery" })).toBeDisabled();
         expect(ordersApi.completeDeliveryEvidence).not.toHaveBeenCalled();
     });
+    it("recognizes a delivery saved after a 504 without repeating the upload", async () => {
+        vi.useFakeTimers();
+        try {
+            const pending = {
+                status: OrderStatus.IN_DELIVERY, signature_captured_at: evidence.signed_at,
+                signed_picklist_path: evidence.signed_picklist_path, bundle_path: evidence.bundle_path,
+                delivery_evidence: [evidence],
+            };
+            vi.mocked(ordersApi.completeDeliveryEvidence).mockRejectedValueOnce({ isAxiosError: true, response: { status: 504 } });
+            vi.mocked(ordersApi.getOrder).mockResolvedValueOnce(pending as never).mockResolvedValueOnce({
+                ...pending, status: OrderStatus.DELIVERED,
+                delivery_evidence: [{ ...evidence, completed_at: evidence.signed_at }],
+            } as never);
+            const onComplete = setup();
+            fireEvent.click(screen.getByRole("checkbox"));
+            fireEvent.change(screen.getByLabelText("Reason for skipping photos (required)"), { target: { value: "No camera" } });
+            fireEvent.click(screen.getByRole("button", { name: "Complete delivery" }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+            expect(onComplete).toHaveBeenCalledOnce();
+            expect(ordersApi.completeDeliveryEvidence).toHaveBeenCalledOnce();
+            expect(ordersApi.getOrder).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("rechecks a failed status read after a gateway error", async () => {
+        vi.useFakeTimers();
+        try {
+            vi.mocked(ordersApi.completeDeliveryEvidence).mockRejectedValueOnce({ isAxiosError: true, response: { status: 502 } });
+            vi.mocked(ordersApi.getOrder).mockRejectedValueOnce(new Error("Worker restarting")).mockResolvedValueOnce({
+                status: OrderStatus.DELIVERED, signature_captured_at: evidence.signed_at,
+                signed_picklist_path: evidence.signed_picklist_path, bundle_path: evidence.bundle_path,
+                delivery_evidence: [{ ...evidence, completed_at: evidence.signed_at }],
+            } as never);
+            const onComplete = setup();
+            fireEvent.click(screen.getByRole("checkbox"));
+            fireEvent.change(screen.getByLabelText("Reason for skipping photos (required)"), { target: { value: "No camera" } });
+            fireEvent.click(screen.getByRole("button", { name: "Complete delivery" }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+            expect(onComplete).toHaveBeenCalledOnce();
+            expect(ordersApi.completeDeliveryEvidence).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("does not accept old proof after a delivered order's signature changed", async () => {
+        vi.useFakeTimers();
+        try {
+            vi.mocked(ordersApi.completeDeliveryEvidence).mockRejectedValueOnce({ isAxiosError: true, response: { status: 504 } });
+            vi.mocked(ordersApi.getOrder).mockResolvedValue({
+                status: OrderStatus.DELIVERED, signature_captured_at: "2026-11-30T17:00:00Z",
+                signed_picklist_path: evidence.signed_picklist_path, bundle_path: evidence.bundle_path,
+                delivery_evidence: [{ ...evidence, completed_at: evidence.signed_at }],
+            } as never);
+            const onComplete = setup();
+            fireEvent.click(screen.getByRole("checkbox"));
+            fireEvent.change(screen.getByLabelText("Reason for skipping photos (required)"), { target: { value: "No camera" } });
+            fireEvent.click(screen.getByRole("button", { name: "Complete delivery" }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(7000); });
+            expect(onComplete).not.toHaveBeenCalled();
+            expect(screen.getByRole("alert")).toHaveTextContent("marked Delivered, but this proof could not be confirmed");
+            expect(screen.getByRole("button", { name: "Complete delivery" })).toBeDisabled();
+            expect(ordersApi.completeDeliveryEvidence).toHaveBeenCalledOnce();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
 });

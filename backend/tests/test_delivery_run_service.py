@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
+import httpx
+import pytest
 from flask import Flask, g
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -188,6 +190,107 @@ def test_append_orders_to_active_run_rejects_stale_ineligible_order():
         assert stale_order.delivery_run_id is None
         assert stale_order.delivery_sequence is None
         assert stale_order.status == OrderStatus.IN_DELIVERY.value
+    finally:
+        db.close()
+        engine.dispose()
+        temp_dir.cleanup()
+
+
+
+@pytest.mark.parametrize("confirmation_scenario", [
+    "delayed", "transient_lookup_failure", "unconfirmed", "lookup_unavailable",
+])
+def test_finish_run_reconciles_timeout_without_repeating_fulfillment(confirmation_scenario):
+    """Keep confirmed successes and only close a run after verifying timed-out orders."""
+    temp_dir, engine, session_factory = _make_delivery_run_session()
+    db = session_factory()
+    try:
+        run = DeliveryRun(
+            id="run-timeout", name="Morning Run 1", runner="Runner One",
+            vehicle="van", status=DeliveryRunStatus.ACTIVE.value,
+        )
+        orders = [
+            Order(
+                id=f"order-timeout-{index}", inflow_order_id=f"TH{5935 + index}",
+                inflow_sales_order_id=f"sales-order-{index}",
+                status=OrderStatus.DELIVERED.value, delivery_run_id=run.id,
+                inflow_data={"orderNumber": f"TH{5935 + index}", "packLines": []},
+            )
+            for index in range(2)
+        ]
+        db.add_all([run, *orders])
+        db.commit()
+        fulfilled_payloads = [
+            {
+                "id": order.inflow_sales_order_id,
+                "orderNumber": order.inflow_order_id,
+                "inventoryStatus": "fulfilled",
+                "packLines": [{"productId": "prod-1"}],
+                "shipLines": [{"salesOrderShipLineId": f"ship-{index}"}],
+            }
+            for index, order in enumerate(orders)
+        ]
+        unfulfilled_payload = {
+            "id": orders[1].inflow_sales_order_id,
+            "inventoryStatus": "started", "packLines": [], "shipLines": [],
+        }
+        confirmation_reads = {
+            "delayed": [unfulfilled_payload, fulfilled_payloads[1]],
+            "transient_lookup_failure": [httpx.ReadTimeout(""), fulfilled_payloads[1]],
+            "unconfirmed": [unfulfilled_payload] * 3,
+            "lookup_unavailable": [httpx.ReadTimeout("")] * 3,
+        }[confirmation_scenario]
+        should_complete = confirmation_scenario in {"delayed", "transient_lookup_failure"}
+
+        with patch("app.services.delivery_run_service.InflowService") as inflow_service_cls, patch(
+            "app.services.delivery_run_service.asyncio.sleep", new_callable=AsyncMock,
+        ):
+            inflow_service = inflow_service_cls.return_value
+            inflow_service.fulfill_sales_order = AsyncMock(
+                side_effect=[fulfilled_payloads[0], httpx.ReadTimeout("")],
+            )
+            inflow_service.get_order_by_id = AsyncMock(side_effect=confirmation_reads)
+            service = DeliveryRunService(db)
+            if should_complete:
+                completed_run = service.finish_run(run.id, user_id="runner")
+                assert completed_run.status == DeliveryRunStatus.COMPLETED.value
+                assert completed_run.end_time is not None
+            else:
+                with pytest.raises(ValidationError) as failure:
+                    service.finish_run(run.id, user_id="runner")
+                assert failure.value.details["fulfilled_count"] == 1
+                failed_orders = failure.value.details["failed_orders"]
+                assert len(failed_orders) == 1
+                assert failed_orders[0]["inflow_order_id"] == "TH5936"
+                assert "ReadTimeout" in failed_orders[0]["error"]
+                assert failed_orders[0]["error_type"] == "ReadTimeout"
+
+            # Confirmation reads must never repeat the write that may already have succeeded.
+            assert inflow_service.fulfill_sales_order.await_count == 2
+            assert inflow_service.get_order_by_id.await_count == (2 if should_complete else 3)
+
+        db.expire_all()
+        assert orders[0].inflow_data == fulfilled_payloads[0]
+        assert all(order.status == OrderStatus.DELIVERED.value for order in orders)
+        expected_status = DeliveryRunStatus.COMPLETED if should_complete else DeliveryRunStatus.ACTIVE
+        assert run.status == expected_status.value
+        if should_complete:
+            assert orders[1].inflow_data == fulfilled_payloads[1]
+        else:
+            assert orders[1].inflow_data.get("inventoryStatus") != "fulfilled"
+            assert run.end_time is None
+
+        audit = db.query(SystemAuditLog).filter(
+            SystemAuditLog.entity_type == "delivery_run",
+            SystemAuditLog.entity_id == run.id,
+        ).one()
+        assert audit.action == ("completed" if should_complete else "completion_failed")
+        assert len(audit.audit_metadata["fulfilled_orders"]) == (2 if should_complete else 1)
+        if should_complete:
+            recovered_order = audit.audit_metadata["fulfilled_orders"][1]
+            assert recovered_order["already_fulfilled"] is True
+            assert "ReadTimeout" in recovered_order["fulfillment_error"]
+            assert recovered_order["fulfillment_error_type"] == "ReadTimeout"
     finally:
         db.close()
         engine.dispose()
@@ -431,7 +534,8 @@ def test_fulfill_orders_already_fulfilled_preserves_split_snapshot():
     print("[PASS] DeliveryRunService keeps split snapshots on already-fulfilled retries")
 
 
-def test_fulfill_orders_accepts_persisted_partial_leg_after_inflow_error():
+@pytest.mark.parametrize("confirmation_delayed", [False, True])
+def test_fulfill_orders_accepts_persisted_partial_leg_after_inflow_error(confirmation_delayed):
     """A persisted split-leg shipment should complete the run despite InFlow's error."""
 
     order = SimpleNamespace(
@@ -482,11 +586,17 @@ def test_fulfill_orders_accepts_persisted_partial_leg_after_inflow_error():
         inflow_service.fulfill_sales_order = AsyncMock(
             side_effect=ValueError("InFlow fulfillment failed after persisting shipment")
         )
-        inflow_service.get_order_by_id = AsyncMock(return_value=persisted_payload)
+        confirmation_reads = [persisted_payload]
+        if confirmation_delayed:
+            confirmation_reads.insert(0, {**persisted_payload, "packLines": [], "shipLines": []})
+        inflow_service.get_order_by_id = AsyncMock(side_effect=confirmation_reads)
 
-        successes, failures = service._fulfill_orders_in_inflow(
-            cast(Any, [order]), user_id="user-1"
-        )
+        with patch("app.services.delivery_run_service.asyncio.sleep", new_callable=AsyncMock):
+            successes, failures = service._fulfill_orders_in_inflow(
+                cast(Any, [order]), user_id="user-1"
+            )
+        assert inflow_service.fulfill_sales_order.await_count == 1
+        assert inflow_service.get_order_by_id.await_count == (2 if confirmation_delayed else 1)
 
     assert failures == []
     assert len(successes) == 1

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import axios from "axios";
 import { Camera, Upload, X } from "lucide-react";
 
 import { ordersApi, type ReusableDeliveryPhotoOrder } from "../../api/orders";
@@ -24,9 +25,15 @@ export function DeliveryPhotoStep({ orderId, evidence, onComplete }: Props) {
     const [orderChanged, setOrderChanged] = useState(false);
     const [previousOrders, setPreviousOrders] = useState<ReusableDeliveryPhotoOrder[]>([]);
     const [selectedPrevious, setSelectedPrevious] = useState<Array<{ source_order_id: string; sha256: string }>>([]);
+    const mounted = useRef(true);
     const cameraRef = useRef<HTMLInputElement>(null);
     const uploadRef = useRef<HTMLInputElement>(null);
     const selectionLimit = 10 - record.photos.length;
+
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
 
     useEffect(() => {
         let active = true;
@@ -84,23 +91,51 @@ export function DeliveryPhotoStep({ orderId, evidence, onComplete }: Props) {
             onComplete();
         } catch (uploadError: unknown) {
             setError(extractApiErrorMessage(uploadError, "Unable to complete delivery. Your signature is saved; retry the photo upload."));
-            // Retain selected files for retry; confirmed uploads are deduplicated by the server.
-            try {
-                const order = await ordersApi.getOrder(orderId);
-                const updated = order.delivery_evidence?.find(item => item.id === record.id);
-                if (updated?.completed_at && order.status === OrderStatus.DELIVERED) onComplete();
-                else if (order.status !== OrderStatus.IN_DELIVERY || !updated || updated.completed_at
-                    || updated.signed_picklist_path !== order.signed_picklist_path
-                    || updated.bundle_path !== order.bundle_path
-                    || new Date(updated.signed_at).getTime() !== new Date(order.signature_captured_at || "").getTime()) {
-                    setOrderChanged(true);
-                    setError("This order changed while saving delivery proof. Return to the order details and review its current status.");
-                } else {
-                    setRecord(updated);
-                    if (updated.photos.length) setSkip(false);
+            // A gateway error can arrive while the original request is still saving.
+            // Recheck with GET only; never automatically repeat the upload.
+            const uncertain = axios.isAxiosError(uploadError)
+                && (!uploadError.response || uploadError.response.status >= 500);
+            const delays = uncertain ? [0, 1000, 2000, 4000] : [0];
+            for (let attempt = 0; attempt < delays.length; attempt += 1) {
+                if (delays[attempt]) await new Promise(resolve => window.setTimeout(resolve, delays[attempt]));
+                if (!mounted.current) return;
+                try {
+                    const order = await ordersApi.getOrder(orderId, { timeout: 5000 });
+                    if (!mounted.current) return;
+                    const updated = order.delivery_evidence?.find(item => item.id === record.id);
+                    const matches = Boolean(updated
+                        && updated.signed_picklist_path === order.signed_picklist_path
+                        && updated.bundle_path === order.bundle_path
+                        && new Date(updated.signed_at).getTime() === new Date(order.signature_captured_at || "").getTime());
+                    if (updated?.completed_at && matches && order.status === OrderStatus.DELIVERED) {
+                        setError(null);
+                        onComplete();
+                        return;
+                    }
+                    if (order.status !== OrderStatus.IN_DELIVERY && order.status !== OrderStatus.DELIVERED) {
+                        setOrderChanged(true);
+                        setError("This order changed while saving delivery proof. Return to the order details and review its current status.");
+                        return;
+                    }
+                    if (updated && matches && !updated.completed_at && order.status === OrderStatus.IN_DELIVERY) {
+                        setRecord(updated);
+                        if (updated.photos.length) setSkip(false);
+                        if (!uncertain) return;
+                        setError("The upload response was interrupted. Checking whether delivery was saved.");
+                        if (attempt === delays.length - 1) {
+                            setError("Delivery is not yet confirmed. Your signature and saved photos are preserved; check the order details before retrying.");
+                        }
+                    } else if (attempt === delays.length - 1) {
+                        setOrderChanged(true);
+                        setError(order.status === OrderStatus.DELIVERED
+                            ? "The order is marked Delivered, but this proof could not be confirmed. Return to the order details to review it."
+                            : "This order changed while saving delivery proof. Return to the order details and review its current status.");
+                    }
+                } catch {
+                    if (attempt === delays.length - 1 && mounted.current) {
+                        setError("Unable to confirm the upload. Your signature is saved; reconnect and check the order details before retrying.");
+                    }
                 }
-            } catch {
-                setError("Unable to confirm the upload. Your signature is saved; reconnect and retry.");
             }
         } finally {
             setSaving(false);

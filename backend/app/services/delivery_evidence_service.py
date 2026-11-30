@@ -2,9 +2,11 @@
 
 import hashlib
 import io
+import logging
 import re
 from copy import deepcopy
 from datetime import datetime
+from time import perf_counter
 from uuid import uuid4
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -20,10 +22,13 @@ from app.models.delivery_run import DeliveryRunStatus
 from app.models.order import Order, OrderStatus
 from app.schemas.order import SignatureData
 from app.services.audit_service import AuditService
+from app.services.delivery_proof_sync_service import DeliveryProofSyncService
 from app.services.order_service import OrderService
 from app.services.sharepoint_service import get_sharepoint_service
 from app.utils.exceptions import ConflictError, ExternalServiceError, NotFoundError, ValidationError
 from app.utils.timezone import to_utc_iso_z
+
+logger = logging.getLogger(__name__)
 
 MAX_PHOTOS = 10
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
@@ -210,6 +215,7 @@ class DeliveryEvidenceService:
         if not signed or not checklist:
             raise ExternalServiceError("SharePoint", "download delivery documents")
 
+        started = perf_counter()
         writer = PdfWriter()
         try:
             writer.append(io.BytesIO(signed))
@@ -232,7 +238,8 @@ class DeliveryEvidenceService:
                     )
                     width, height = image.width * scale, image.height * scale
                     pdf.drawImage(
-                        ImageReader(image), (page_size[0] - width) / 2,
+                        # Keep normalized JPEG compression instead of expanding raw pixels.
+                        ImageReader(io.BytesIO(content)), (page_size[0] - width) / 2,
                         (page_size[1] - height) / 2, width=width, height=height,
                     )
                     pdf.save()
@@ -245,6 +252,8 @@ class DeliveryEvidenceService:
             raise
         except Exception as exc:
             raise ExternalServiceError("SharePoint", "update delivery bundle") from exc
+        logger.info("Delivery bundle rebuilt: order=%s photos=%s bytes=%s duration_seconds=%.3f",
+                    order_number, len(record["photos"]), output.tell(), perf_counter() - started)
         if url != record["bundle_path"]:
             raise ExternalServiceError("SharePoint", "confirm delivery bundle update")
 
@@ -302,6 +311,17 @@ class DeliveryEvidenceService:
                 raise ExternalServiceError("SharePoint", "save delivery photo") from exc
             if not photo_url:
                 raise ExternalServiceError("SharePoint", "save delivery photo")
+            order = self._order(resolved_id)
+            record = self._active_record(order, record_id)
+            if record.get("completed_at") and order.status == OrderStatus.DELIVERED.value:
+                self.db.commit()
+                return order, record
+            self._require_in_delivery(order)
+            if any(item["sha256"] == checksum for item in record["photos"]):
+                self.db.commit()
+                continue
+            if len(record["photos"]) >= MAX_PHOTOS:
+                raise ValidationError("A delivery can have at most 10 photos")
             record["photos"].append({
                 "url": photo_url,
                 "filename": filename,
@@ -311,6 +331,10 @@ class DeliveryEvidenceService:
                 "stored_file": True,
                 **({"source_order_id": reused_sources[checksum]} if checksum in reused_sources else {}),
             })
+            # A worker timeout must not discard confirmed photo uploads.
+            self._save_record(order, record)
+            self._audit(order, actor, "Delivery photo saved; completion pending", record)
+            self.db.commit()
 
         order = self._order(resolved_id)
         current_record = self._active_record(order, record_id)
@@ -318,6 +342,7 @@ class DeliveryEvidenceService:
             self.db.commit()
             return order, current_record
         self._require_in_delivery(order)
+        record = current_record
         if not reason and not record["photos"]:
             raise ValidationError("At least one photo or a recorded skip reason is required")
         if record["photos"]:
@@ -335,7 +360,8 @@ class DeliveryEvidenceService:
         if reused_sources:
             description += f"; reused photos from order(s) {', '.join(sorted(set(reused_sources.values())))}"
         self._audit(order, actor, description, record)
-        # transition_status commits the proof, audit, and status in one transaction.
+        DeliveryProofSyncService.enqueue(self.db, order, record, actor)
+        # transition_status commits proof, pending Inflow update, audit, and status together.
         order = self.orders.transition_status(
             resolved_id, OrderStatus.DELIVERED, changed_by=actor, reason=description
         )

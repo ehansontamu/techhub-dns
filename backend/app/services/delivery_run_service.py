@@ -29,6 +29,7 @@ ALLOWED_DISPATCH_TARGETS = DELIVERY_RUN_VEHICLES | {PICKUP_DISPATCH_MODE}
 
 class DeliveryRunService:
     INFLOW_FULFILLMENT_CONCURRENCY = 3
+    INFLOW_FULFILLMENT_CONFIRMATION_DELAYS = (0, 1, 2)
     PARTIAL_ORDER_TRACKING_NUMBER = "12345"
 
     def __init__(self, db: Session):
@@ -692,11 +693,16 @@ class DeliveryRunService:
                             "inflow_sales_order_id": inflow_sales_order_id,
                         }, None
                     except Exception as exc:
+                        # HTTPX timeout exceptions can have an empty message.
+                        error_message = str(exc).strip() or (
+                            f"InFlow fulfillment failed ({type(exc).__name__})"
+                        )
                         logger.warning(
-                            "Delivery run InFlow fulfillment failed for order %s (%s): %s",
+                            "Delivery run InFlow fulfillment failed for order %s (%s): %s: %s",
                             order.inflow_order_id,
                             inflow_sales_order_id,
-                            exc,
+                            type(exc).__name__,
+                            error_message,
                         )
                         already_fulfilled_order = await self._get_already_fulfilled_inflow_order(
                             inflow_service, inflow_sales_order_id, order
@@ -711,14 +717,16 @@ class DeliveryRunService:
                                 "inflow_order_id": order.inflow_order_id,
                                 "inflow_sales_order_id": inflow_sales_order_id,
                                 "already_fulfilled": True,
-                                "fulfillment_error": str(exc),
+                                "fulfillment_error": error_message,
+                                "fulfillment_error_type": type(exc).__name__,
                             }, None
 
                         return None, {
                             "order_id": str(order.id),
                             "inflow_order_id": order.inflow_order_id,
                             "inflow_sales_order_id": inflow_sales_order_id,
-                            "error": str(exc),
+                            "error": error_message,
+                            "error_type": type(exc).__name__,
                         }
 
             results = await asyncio.gather(*[_fulfill_one(o) for o in orders])
@@ -735,19 +743,31 @@ class DeliveryRunService:
         sales_order_id: str,
         order: Order,
     ) -> Optional[Dict[str, Any]]:
-        try:
-            current_order = await inflow_service.get_order_by_id(sales_order_id)
-        except Exception:
-            return None
+        # A failed response can precede the saved shipment becoming visible.
+        # Retry only confirmation reads; repeating the write could duplicate it.
+        for attempt, delay in enumerate(self.INFLOW_FULFILLMENT_CONFIRMATION_DELAYS, start=1):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                current_order = await inflow_service.get_order_by_id(sales_order_id)
+            except Exception as exc:
+                logger.warning(
+                    "Could not confirm InFlow fulfillment for order %s (attempt %s): %s: %s",
+                    sales_order_id,
+                    attempt,
+                    type(exc).__name__,
+                    exc,
+                )
+                continue
 
-        partial_leg_result = self._get_completed_partial_leg_inflow_order(
-            order, current_order
-        )
-        if partial_leg_result is not None:
-            return partial_leg_result
+            partial_leg_result = self._get_completed_partial_leg_inflow_order(
+                order, current_order
+            )
+            if partial_leg_result is not None:
+                return partial_leg_result
 
-        if self._is_inflow_order_fulfilled(current_order):
-            return current_order
+            if self._is_inflow_order_fulfilled(current_order):
+                return current_order
 
         return None
 

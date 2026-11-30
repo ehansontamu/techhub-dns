@@ -9,11 +9,13 @@ from typing import Optional, List
 from uuid import UUID
 from pathlib import Path
 from datetime import datetime
+from time import perf_counter
 
 from app.database import get_db
 from app.models.user import User
 from app.services.order_service import OrderService
 from app.services.delivery_evidence_service import DeliveryEvidenceService, MAX_REQUEST_BYTES
+from app.services.delivery_proof_sync_service import DeliveryProofSyncService
 from app.services.order_splitting import OrderSplittingService
 from app.services.inflow_service import InflowService
 from app.services.audit_service import AuditService
@@ -1263,6 +1265,7 @@ def reusable_delivery_photo(order_id, source_id, checksum):
 @require_auth
 def complete_delivery_evidence(order_id, record_id):
     """Accept multipart photos or a JSON skip reason, then complete delivery."""
+    started = perf_counter()
     uploads = []
     try:
         if request.mimetype == "multipart/form-data":
@@ -1298,20 +1301,14 @@ def complete_delivery_evidence(order_id, record_id):
             order, record = DeliveryEvidenceService(db).complete(
                 order_id, record_id, uploads, skip_reason, actor, reuse_photos
             )
-            proof_of_delivery_updated = False
-            if order.inflow_sales_order_id:
-                try:
-                    updated = InflowService().update_proof_of_delivery_url_sync(
-                        order.inflow_sales_order_id,
-                        record.get("partial_folder_url") or record["bundle_path"],
-                        preserve_existing=bool(record.get("partial_folder_url")),
-                    )
-                    order.inflow_data = OrderService(db).merge_inflow_snapshot_preserving_split(order, updated)
-                    db.commit()
-                    proof_of_delivery_updated = True
-                except Exception:
-                    db.rollback()
-                    logger.exception("Failed to update Inflow Proof of Delivery for %s", order_id)
+            proof_of_delivery_pending = DeliveryProofSyncService.is_pending(db, order.id)
+            expected_url = record.get("partial_folder_url") or record["bundle_path"]
+            custom_fields = (order.inflow_data or {}).get("customFields") or {}
+            proof_of_delivery_updated = bool(
+                not proof_of_delivery_pending and isinstance(custom_fields, dict)
+                and (custom_fields.get("custom5") == expected_url
+                     or (record.get("partial_folder_url") and custom_fields.get("custom5")))
+            )
             delivery_vehicle = order.delivery_run.vehicle if order.delivery_run else None
             if delivery_vehicle in {vehicle.value for vehicle in VehicleEnum}:
                 from app.services.vehicle_checkout_service import VehicleCheckoutService
@@ -1326,11 +1323,14 @@ def complete_delivery_evidence(order_id, record_id):
                 except Exception:
                     db.rollback()
                     logger.exception("Auto check-in failed after completing delivery %s", order_id)
+            logger.info("Delivery proof response: order_id=%s evidence_id=%s photos=%s duration_seconds=%.3f inflow_pending=%s",
+                        order.id, record["id"], len(record["photos"]), perf_counter() - started, proof_of_delivery_pending)
             broadcast_dedup.request_broadcast(_broadcast_orders_sync)
             return jsonify({
                 "success": True, "message": "Delivery completed",
                 "delivery_evidence": record,
                 "proof_of_delivery_updated": proof_of_delivery_updated,
+                "proof_of_delivery_pending": proof_of_delivery_pending,
             })
     finally:
         # Close any Werkzeug temporary upload streams even on validation/upload failure.
