@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import asyncio
 from app.database import get_db_session
 from app.services.inflow_service import InflowService
+from app.services.delivery_proof_sync_service import DeliveryProofSyncService
 from app.services.inventory_reorder_service import InventoryReorderService
 from app.services.compatibility_publisher_service import (
     is_publish_configured as is_compatibility_publish_configured,
@@ -30,6 +31,18 @@ _INFLOW_EVENT_MAPPING = {
     "orderStatusChanged": "salesOrder.updated",
 }
 inventory_reorder_service = InventoryReorderService(settings)
+
+
+def sync_pending_delivery_proofs() -> None:
+    db = get_db_session()
+    try:
+        attempted = DeliveryProofSyncService(db).process_pending()
+        if attempted:
+            logger.info("Inflow delivery proof retry pass: attempted=%s", attempted)
+    except Exception:
+        logger.exception("Inflow delivery proof retry pass failed")
+    finally:
+        db.close()
 
 
 def publish_compatibility_editor_snapshot() -> None:
@@ -444,6 +457,11 @@ def reconcile_inflow_webhook_state() -> None:
 def start_scheduler():
     """Start the APScheduler for periodic Inflow sync"""
     scheduler = BackgroundScheduler()
+    scheduler.add_job(
+        sync_pending_delivery_proofs, trigger=IntervalTrigger(seconds=60),
+        id="delivery_proof_sync", name="Retry pending Inflow Proof of Delivery updates",
+        replace_existing=True, max_instances=1, coalesce=True,
+    )
     poll_interval = None
 
     # Check if polling sync is enabled
