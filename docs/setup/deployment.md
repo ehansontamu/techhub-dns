@@ -2,6 +2,11 @@
 
 Complete guide for deploying the TechHub Delivery application to PythonAnywhere with Flask-SocketIO WebSocket support and GitHub Actions automation.
 
+For the delivery photo release, use the
+[dev testing and production handoff](delivery-proof-production-handoff.md).
+It includes the verified dev runtime change, production cutover and rollback,
+scheduler requirements, and acceptance criteria for the dev-to-main merge.
+
 ## Prerequisites
 
 - PythonAnywhere account (Web Dev tier or higher for SSH access)
@@ -41,7 +46,7 @@ cd techhub-dns/backend
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pip install gunicorn eventlet
+pip install gunicorn simple-websocket
 ```
 
 ### Install PythonAnywhere CLI
@@ -146,7 +151,7 @@ Run this command (ASGI beta for WebSocket support):
 ```bash
 pa website create \
   --domain username.pythonanywhere.com \
-  --command '/home/username/techhub-dns/backend/.venv/bin/gunicorn --worker-class eventlet -w 1 --chdir /home/username/techhub-dns/backend --bind unix:${DOMAIN_SOCKET} app.main:app'
+  --command '/home/username/techhub-dns/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/username/techhub-dns/backend --bind unix:${DOMAIN_SOCKET} app.main:app'
 ```
 
 Replace `username` with your PythonAnywhere username.
@@ -169,13 +174,15 @@ Recommended behavior:
 - `SCHEDULER_ENABLED` now controls the standalone scheduler runner. The web app no
   longer starts APScheduler on incoming requests.
 
-If you do not want polling fallback, set `SCHEDULER_ENABLED=false` and rely on
-webhooks only.
+If you do not want polling fallback, set `INFLOW_POLLING_SYNC_ENABLED=false`.
+Keep `SCHEDULER_ENABLED=true` and the runner active when delivery proof-link
+retries or other background jobs are required; webhooks do not process that queue.
 
 ### Alternative: Scheduled Task for Dev
 
-If `dev` does not need a persistent Always-on task, use a PythonAnywhere hourly
-scheduled task instead of `run_scheduler.py`.
+For order catch-up only, dev can use a PythonAnywhere hourly scheduled task.
+This does not run delivery proof-link retries or the other scheduler jobs and
+cannot replace `run_scheduler.py` when validating the delivery photo release.
 
 Command:
 
@@ -348,7 +355,7 @@ The Flask backend serves the React frontend from `frontend/dist/`:
 - Auth routes (`/auth/*`): SAML authentication
 - Static files: React build assets
 - All other routes: Serve React SPA with fallback to `index.html`
-- WebSocket: Flask-SocketIO via eventlet
+- WebSocket: Flask-SocketIO in threading mode with Gunicorn's `gthread` worker
 
 ### Path Detection
 
@@ -497,9 +504,15 @@ with `pa website get --domain DOMAIN` first. Do this only after the correspondin
 GitHub Actions deployment finishes. The commands below are manual operations;
 the workflow reminder never executes them.
 
+For production, follow the full
+[handoff procedure](delivery-proof-production-handoff.md#production-startup-change),
+including preflight checks and preparing the exact restore command from the
+saved current configuration before deletion.
+
 For dev, save the current configuration, then recreate the hosting entry:
 
 ```bash
+set -o pipefail
 pa website get --domain dev-techhub.pythonanywhere.com | tee ~/dev-techhub-website-before-change.txt
 pa website delete --domain dev-techhub.pythonanywhere.com
 pa website create --domain dev-techhub.pythonanywhere.com --command '/home/techhub/techhub-dns-dev/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns-dev/backend --bind unix:${DOMAIN_SOCKET} app.main:app'
