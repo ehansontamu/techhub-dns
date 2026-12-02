@@ -1602,11 +1602,13 @@ class InflowService:
             raise ValueError(f"Sales order {sales_order_id} not found in Inflow")
 
         existing_custom_fields = order.get("customFields")
-        if preserve_existing and isinstance(existing_custom_fields, dict):
+        if isinstance(existing_custom_fields, dict):
             existing_url = existing_custom_fields.get("custom5")
-            if isinstance(existing_url, str) and existing_url.strip():
+            if isinstance(existing_url, str) and existing_url.strip() and (
+                preserve_existing or existing_url.strip() == proof_of_delivery_url.strip()
+            ):
                 logger.info(
-                    "Keeping existing Proof of Delivery link for partial sales order %s",
+                    "Keeping existing Proof of Delivery link for sales order %s",
                     sales_order_id,
                 )
                 return order

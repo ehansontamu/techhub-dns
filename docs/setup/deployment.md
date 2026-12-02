@@ -461,3 +461,47 @@ Look for `enabled: True` in the output.
 | `SHAREPOINT_ENABLED` | Enable SharePoint integration |
 | `SMTP_ENABLED` | Enable email notifications |
 | `TEAMS_RECIPIENT_NOTIFICATIONS_ENABLED` | Enable Teams notifications |
+
+
+## Delivery proof processing and worker configuration
+
+Delivery proof builds PDFs and uses blocking integration clients. Run the web
+app with Gunicorn's threaded worker to match Flask-SocketIO's `threading` mode;
+CPU-heavy PDF work must not prevent an Eventlet worker from sending heartbeats.
+For the current single-worker deployments, use these Web startup commands.
+
+**Dev (`dev-techhub.pythonanywhere.com`):**
+
+```bash
+/home/techhub/techhub-dns-dev/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns-dev/backend --bind unix:${DOMAIN_SOCKET} app.main:app
+```
+
+**Production (`techhub.pythonanywhere.com`):**
+
+```bash
+/home/techhub/techhub-dns/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns/backend --bind unix:${DOMAIN_SOCKET} app.main:app
+```
+
+Every GitHub Actions release-gate run prints a runtime-configuration notice and
+adds both commands plus a manual checklist to its job summary. This also runs
+for pull requests targeting `main`, so the production reminder appears during
+dev-to-production promotion. The reminder does not change or verify server
+settings; check them in PythonAnywhere and reload the web app when changed.
+
+After deploying the delivery-proof retry changes, restart the existing always-on
+`backend/run_scheduler.py` process as well as the web app. Its
+`delivery_proof_sync` job checks for persisted Inflow Proof of Delivery updates
+every 60 seconds. Jobs live under the `__delivery_pod_sync:` namespace in
+`system_settings`, following the existing persisted operational-state pattern.
+No new schema migration or dependency is required.
+
+Delivery and proof commit together with the pending URL-update job. Inflow URL
+updates happen in the scheduler, use short claims, retry failures with bounded
+backoff, and recover claims left by a stopped worker. These jobs update document
+links only; they do not fulfill orders. The HTTP response exposes
+`proof_of_delivery_pending` while the update is outstanding.
+
+Check delivery photo submission, Socket.IO updates, and HTTP polling after the
+worker change. Preserve the single worker unless Socket.IO's shared message
+queue is configured, and review CPU/memory and database capacity before raising
+worker or thread counts. Existing websocket connections consume thread capacity.

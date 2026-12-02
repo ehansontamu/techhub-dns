@@ -15,6 +15,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: PythonAnywhere startup and scheduler reminder
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::notice title=PythonAnywhere runtime configuration::Verify the Web startup command below. Git deployment does not update it. Restart the target Always-on scheduler after deploying scheduler changes.'
+          cat <<'PYTHONANYWHERE_RUNTIME' | tee -a "$GITHUB_STEP_SUMMARY"
+          ## PythonAnywhere runtime checklist
+
+          These are manual checks. This workflow does not verify or change the Web startup commands.
+
+          **Dev — dev-techhub.pythonanywhere.com**
+          ```bash
+          /home/techhub/techhub-dns-dev/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns-dev/backend --bind unix:${DOMAIN_SOCKET} app.main:app
+          ```
+
+          **Production — techhub.pythonanywhere.com**
+          ```bash
+          /home/techhub/techhub-dns/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns/backend --bind unix:${DOMAIN_SOCKET} app.main:app
+          ```
+
+          - [ ] Verify the target environment's startup command before deploying; verify production again when promoting dev to main.
+          - [ ] Reload the target web app after changing its command.
+          - [ ] Restart the target Always-on `backend/run_scheduler.py` process after deployment if scheduler code changed. This delivery-proof release requires that restart.
+          - [ ] Verify photo completion, run completion, Socket.IO updates, and eventual Inflow Proof of Delivery updates.
+
+          The persisted delivery-proof retry queue needs the updated scheduler. Pending jobs are retained until it runs.
+          PYTHONANYWHERE_RUNTIME
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
