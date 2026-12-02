@@ -486,7 +486,32 @@ Every GitHub Actions release-gate run prints a runtime-configuration notice and
 adds both commands plus a manual checklist to its job summary. This also runs
 for pull requests targeting `main`, so the production reminder appears during
 dev-to-production promotion. The reminder does not change or verify server
-settings; check them in PythonAnywhere and reload the web app when changed.
+settings; check the displayed command in PythonAnywhere.
+
+The experimental website system displays a read-only command on the Web page.
+Its API does not support changing the serving command in place. PythonAnywhere's
+[documented method](https://help.pythonanywhere.com/pages/ASGIAPI#disabling-and-enabling)
+is to delete and recreate the **website hosting entry** with the new command.
+Plan a brief interruption for that environment and save its current configuration
+with `pa website get --domain DOMAIN` first. Do this only after the corresponding
+GitHub Actions deployment finishes. The commands below are manual operations;
+the workflow reminder never executes them.
+
+For dev, save the current configuration, then recreate the hosting entry:
+
+```bash
+pa website get --domain dev-techhub.pythonanywhere.com | tee ~/dev-techhub-website-before-change.txt
+pa website delete --domain dev-techhub.pythonanywhere.com
+pa website create --domain dev-techhub.pythonanywhere.com --command '/home/techhub/techhub-dns-dev/backend/.venv/bin/gunicorn --worker-class gthread --threads 32 -w 1 --timeout 120 --chdir /home/techhub/techhub-dns-dev/backend --bind unix:${DOMAIN_SOCKET} app.main:app'
+pa website get --domain dev-techhub.pythonanywhere.com
+```
+
+Keep the command in single quotes so `${DOMAIN_SOCKET}` remains literal until
+PythonAnywhere starts the app. If creation fails, restore the previous command
+from the saved configuration using `pa website create` for the same dev domain.
+Production requires the same procedure with its production domain and paths;
+schedule its interruption separately. Do not delete the project directory,
+virtualenv, or database as part of changing the website entry.
 
 After deploying the delivery-proof retry changes, restart the existing always-on
 `backend/run_scheduler.py` process as well as the web app. Its
