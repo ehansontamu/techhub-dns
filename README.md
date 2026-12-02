@@ -364,23 +364,30 @@ queue; the existing picklist printer remains separate. Downloads/reprints reuse
 saved labels. Creating labels does not record a real carrier handoff or mark an
 order Delivered. A lost/uncertain carrier response blocks automatic resubmission.
 
-### Drafts and shipment history
+### Packing plans and shipment history
 
-Saving packing reserves every order in the draft to prevent duplicate shipments.
-A grey checkbox with **Open shipment · draft** means the order already belongs to
-that saved draft. Open it to continue, or choose **Release draft and reselect
-orders** and confirm **Release draft**. This clears the draft's packing, selected
-recipient and price and returns its members to the ready queue, preselected. Staff
-can then add or remove any order and repack. QA and carrier-handoff records are
-unchanged. An audit snapshot records the released draft. Created, processing and
-uncertain shipments cannot be released this way; this is not a FedEx cancellation.
+Saving packing reserves its orders in a **packing plan**. On **Shipping → Ready
+orders**, choose **Continue packing** to resume, or **Clear packing plan** to change
+the order selection. The confirmation lists every order in the plan. **Keep packing
+plan** cancels. Confirming **Clear packing plan** clears boxes, recipient selection
+and price, and makes all members available for reselection on the same screen.
+An audit snapshot remains. QA and handoff records stay unchanged, and created or
+uncertain shipments cannot be cleared this way.
 
-**Shipping → Shipment history** lists saved drafts, attempts and created labels,
-including shipments whose orders have left the ready queue. Search by any member's
-order number or master tracking number. Each batch appears once with its recipient,
-package count, status and quoted estimate. Open it to continue a draft or download
-and reprint existing labels. The quote is an estimate, not a final billed charge.
-Returning from unsaved packing preserves the order selection for further edits.
+Each ready order shows its original delivery location and address. In packing,
+**Original order delivery details** sits beside the saved-contact selector, with a
+separate reference for every selected order. Location names such as Dallas 3300
+and Dallas 3302 remain visible when choosing a different recipient. **Open original
+order details** opens another tab, preserving current packing choices. These are
+reference details; the explicitly selected FedEx contact supplies the shipment's
+actual recipient. Repeated helper text has been removed; blocked-action messages,
+weights, prices, tracking and the sandbox warning remain visible.
+
+**Shipping → Shipment history** lists packing plans, attempts and created labels,
+including after carrier handoff. Search by any member order number or master
+tracking number. Each batch appears once with its status and quoted estimate.
+**Continue packing** resumes a plan; **Open shipment / labels** opens saved labels.
+The quote is an estimate, not a final billed carrier charge.
 
 ### Printable 4 × 6 labels
 
@@ -399,9 +406,10 @@ original-label downloads remain available if the renderer has not been installed
 Set the Brother driver's stock size to 4 × 6 and leave the agent at actual-size
 printing (`noscale`); physical fit and barcode scanning still need a test print.
 
-The December update uses the supplied `techhub-shipping-workflow-update.patch`
-and [its detailed commit message](docs/setup/shipping-workflow-commit-message.txt).
-It builds on shipping already on dev; do not reapply the older November package.
+The packing-plan follow-up uses `techhub-packing-plan-update.patch` and
+[its detailed commit message](docs/setup/shipping-packing-plan-commit-message.txt).
+It targets the shipping update already on dev; no new dependencies, environment
+settings or database migrations are needed for this follow-up.
 
 ### Apply the package and push it to dev
 

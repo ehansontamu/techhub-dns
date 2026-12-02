@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -128,14 +128,14 @@ describe("Saved shipping recipient selection", () => {
         const select = screen.getByLabelText("Package for TH-EXAMPLE Laptop unit 2");
         await user.selectOptions(select, "box-2");
         expect(select).toHaveValue("box-2");
-        expect(screen.getByText(/Available numbered boxes:/)).toHaveTextContent("Box 1, Box 2");
+        expect(within(select).getByRole("option", { name: "Box 2", exact: true })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Save packing & review totals" })).toBeDisabled();
     });
 
     it("creates and assigns Box 3 directly in a unit selector without sending empty boxes", async () => {
         const user = openWorkspace(); await user.selectOptions(await picker(), contact.id);
         await user.selectOptions(screen.getByLabelText("Package for TH-EXAMPLE Laptop unit 1"), "new");
-        expect(screen.getByText(/Available numbered boxes:/)).toHaveTextContent("Box 1, Box 2, Box 3");
+        expect(screen.getByRole("option", { name: "Box 3", exact: true })).toBeInTheDocument();
         await user.click(screen.getByRole("button", { name: "Save packing & review totals" }));
         await waitFor(() => expect(shippingApi.save).toHaveBeenCalled());
         expect(vi.mocked(shippingApi.save).mock.calls[0][1].boxes).toEqual([{ name: "Box 3", use_as_box: false,
@@ -148,7 +148,7 @@ describe("Saved shipping recipient selection", () => {
             await user.click(screen.getByRole("button", { name: "Add another box", exact: true }));
             expect(screen.getByRole("option", { name: `Box ${number}`, exact: true })).toBeInTheDocument();
         }
-        expect(screen.getByText(/Available numbered boxes:/)).toHaveTextContent("Box 1, Box 2, Box 3, Box 4, Box 5, Box 6, Box 7");
+        expect(screen.getByRole("button", { name: "Add another box", exact: true })).toHaveTextContent("Box 8");
     });
 
     it("saves units split between Box 1 and Box 7 while leaving unused boxes out", async () => {
@@ -182,34 +182,11 @@ function savedWorkspace(status: NonNullable<Workspace["shipment"]>["status"] = "
         master_tracking_number: null, packages: [], last_error: null } };
 }
 
-it("keeps a saved draft intact when release is cancelled", async () => {
+it("moves saved-plan clearing to the order-selection screen", async () => {
     vi.mocked(shippingApi.workspace).mockResolvedValue(savedWorkspace());
-    const user = openWorkspace(); await picker();
-    await user.click(screen.getByRole("button", { name: "Release draft and reselect orders" }));
-    await user.click(screen.getByRole("button", { name: "Keep draft", exact: true }));
-    expect(shippingApi.releasePacking).not.toHaveBeenCalled();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-});
-
-it("releases the exact draft revision and returns its members to selection", async () => {
-    vi.mocked(shippingApi.workspace).mockResolvedValue(savedWorkspace());
-    vi.mocked(shippingApi.releasePacking).mockResolvedValue({ order_ids: ["order-1", "order-2"] });
-    const user = openWorkspace(); await picker();
-    await user.click(screen.getByRole("button", { name: "Release draft and reselect orders" }));
-    await user.click(screen.getByRole("button", { name: "Release draft", exact: true }));
-    await waitFor(() => expect(shippingApi.releasePacking).toHaveBeenCalledWith("order-1", "saved-draft", 7));
-    expect(await screen.findByLabelText("Return to queue")).toHaveTextContent("/shipping?orders=order-1%2Corder-2");
-});
-
-it("keeps the workspace available when release conflicts with another tab", async () => {
-    vi.mocked(shippingApi.workspace).mockResolvedValue(savedWorkspace());
-    vi.mocked(shippingApi.releasePacking).mockRejectedValue(new Error("Packing changed"));
-    const user = openWorkspace(); await picker();
-    await user.click(screen.getByRole("button", { name: "Release draft and reselect orders" }));
-    await user.click(screen.getByRole("button", { name: "Release draft", exact: true }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.queryByLabelText("Return to queue")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Release draft and reselect orders" })).toBeEnabled();
+    openWorkspace(); await picker();
+    expect(screen.queryByRole("button", { name: /[Rr]elease|[Cc]lear packing plan/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to order selection" })).toBeInTheDocument();
 });
 
 it.each(["created", "creating", "needs_review"] as const)("does not offer draft release for %s", async status => {
@@ -239,4 +216,25 @@ it("offers prepared 4x6 and original downloads from an existing label without cr
     expect(shippingApi.download).toHaveBeenCalledWith("order-1", 0, true);
     expect(shippingApi.save).not.toHaveBeenCalled();
     expect(shippingApi.releasePacking).not.toHaveBeenCalled();
+});
+
+
+it("keeps every original order location and address visible while changing the shipping contact", async () => {
+    const original = (location: string) => ({ recipient_name: `Requester ${location}`, location,
+        address: { company: "Example Department", address1: "100 Original St", address2: location, city: "Dallas", state: "TX", postal_code: "75001", country: "US" } });
+    const batch = { ...workspace, order_ids: ["order-1", "order-2"], orders: [
+        { id: "order-1", order_number: "TH-EXAMPLE", delivery_details: original("Dallas 3300") },
+        { id: "order-2", order_number: "TH-SECOND", delivery_details: original("Dallas 3302") },
+    ] };
+    vi.mocked(shippingApi.workspace).mockResolvedValue(batch);
+    const user = openWorkspace(); const select = await picker();
+    const panel = screen.getByRole("region", { name: "Original order delivery details" });
+    expect(within(panel).getByRole("article", { name: "Original delivery for TH-EXAMPLE" })).toHaveTextContent("Dallas 3300");
+    expect(within(panel).getByRole("article", { name: "Original delivery for TH-SECOND" })).toHaveTextContent("Dallas 3302");
+    await user.selectOptions(select, contact.id);
+    expect(screen.getByLabelText("City", { exact: true })).toHaveValue("Galveston");
+    expect(panel).toHaveTextContent("Dallas 3300"); expect(panel).toHaveTextContent("Dallas 3302");
+    const links = within(panel).getAllByRole("link", { name: "Open original order details" });
+    expect(links[0]).toHaveAttribute("href", "/orders/order-1"); expect(links[1]).toHaveAttribute("href", "/orders/order-2");
+    expect(links.every(link => link.getAttribute("target") === "_blank")).toBe(true);
 });

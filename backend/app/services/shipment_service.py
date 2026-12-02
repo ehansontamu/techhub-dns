@@ -58,6 +58,25 @@ def shipping_items(order: Order, products: dict | None = None) -> list[dict]:
     return list(items.values())
 
 
+def order_delivery_details(order: Order) -> dict:
+    """Read original per-order delivery context separately from the shipment recipient."""
+    data = order.inflow_data if isinstance(order.inflow_data, dict) else {}
+    raw_address = data.get("shippingAddress")
+    address = raw_address if isinstance(raw_address, dict) else {}
+    raw_customer = data.get("customer")
+    customer = raw_customer if isinstance(raw_customer, dict) else {}
+    def text(value):
+        return str(value).strip() if value is not None else ""
+    return {
+        "recipient_name": text(order.recipient_name or customer.get("name")),
+        "location": text(order.delivery_location),
+        "address": {"company": text(address.get("companyName")), "address1": text(address.get("address1")),
+                    "address2": text(address.get("address2")), "city": text(address.get("city")),
+                    "state": text(address.get("stateProvince") or address.get("state")),
+                    "postal_code": text(address.get("postalCode")), "country": text(address.get("country"))},
+    }
+
+
 class ShipmentService:
     def __init__(self, db, carrier=None, *, is_admin=False):
         self.db = db
@@ -112,6 +131,7 @@ class ShipmentService:
             shipment = self.get(order.id)
             rows.append({"id": order.id, "order_number": order.inflow_order_id, "recipient_name": order.recipient_name,
                 "city": order_city(order), "address": (order.inflow_data or {}).get("shippingAddress") or {},
+                "delivery_details": order_delivery_details(order),
                 "products": shipping_items(order, products), "shipment_id": shipment.id if shipment else None,
                 "shipment_order_id": shipment.order_id if shipment else None,
                 "shipment_status": shipment.status if shipment else None,
@@ -204,7 +224,8 @@ class ShipmentService:
         contact = self.db.get(ShippingContact, contact_id) if contact_id and not existing else None
         result = {
             "order_number": order.inflow_order_id, "order_status": order.status,
-            "order_ids": member_ids, "orders": [{"id": member.id, "order_number": member.inflow_order_id} for member in members],
+            "order_ids": member_ids, "orders": [{"id": member.id, "order_number": member.inflow_order_id,
+                "delivery_details": order_delivery_details(member)} for member in members],
             "contact_id": contact_id if not existing else existing.draft.get("contact_id"),
             "shipping_workflow_status": order.shipping_workflow_status,
             "eligible": all(member.status == "shipping" and bool(member.qa_completed_at) and member.qa_method == "Shipping" and member.shipping_workflow_status != ShippingWorkflowStatus.SHIPPED.value for member in members),
@@ -467,7 +488,7 @@ class ShipmentService:
         self.order(order_id)
         shipment = self.get(order_id)
         if not shipment or shipment.id != shipment_id or shipment.revision != revision:
-            raise ConflictError("Packing changed; reload before releasing the draft")
+            raise ConflictError("Packing changed; reload before clearing the packing plan")
         if (shipment.status not in {"draft", "rejected"} or shipment.carrier_response is not None
                 or shipment.packages or shipment.master_tracking_number
                 or self.db.query(PrintJob).filter(PrintJob.file_path.like(f"fedex://{shipment.id}/%" )).first()):

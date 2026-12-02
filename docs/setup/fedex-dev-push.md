@@ -222,8 +222,8 @@ and description. See the ZIP's `APPLY-SHIPPING-WORKFLOW-UPDATE.md` for exact Git
 commands. The assistant prepares the patch and does not push the application repo.
 
 Acceptance: save a multi-order draft, return to the queue and observe reserved
-checkboxes. Open the draft; cancel release and confirm it is unchanged. Confirm
-release, then remove the former primary order and add another order. Repack and
+checkboxes. On Ready orders, choose Clear packing plan, cancel and confirm it is
+unchanged. Confirm clearing, then remove the former primary and add another order. Repack and
 quote again. A stale tab must not submit the replacement. Created and uncertain
 shipments must not expose or accept draft release. History should group a batch
 once, find it by a follower's order number or master tracking number, and reopen
@@ -234,3 +234,23 @@ PDF trims safely, and an unsafe/full-page PDF offers the carrier original for
 review instead of an unsafe crop. Then print one real sandbox label on the Brother
 and confirm all edges, address and barcode fit and scan. Synthetic automated PDFs
 do not verify the real FedEx file or physical media.
+
+
+## December 2 follow-up: packing-plan controls and original order locations
+
+This follow-up targets dev `33a1dc328a49cfaea23dea6a627c86b0359d1a88`, which already
+contains history, draft release and 4x6 label preparation. Apply only the new
+`techhub-packing-plan-update.patch`; do not reapply the preceding workflow package.
+Use `docs/setup/shipping-packing-plan-commit-message.txt` for the detailed commit.
+The ZIP includes `APPLY-PACKING-PLAN-UPDATE.md` with exact Git Bash commands.
+
+The clear action is now on Ready orders. Visible labels say Packing plan,
+Continue packing, Clear packing plan and Keep packing plan. The existing release
+API and stored status names remain compatible. Each order's original location and
+address are shown on the list and beside recipient selection; full details open
+in another tab. Source references remain unchanged after choosing a contact.
+Repeated helper text and duplicate price summaries are removed.
+
+No added dependency, environment edit, printer update or database migration is
+needed for this follow-up. Existing sandbox, cheapest-price, over-$100 confirmation,
+product-weight, PDF preparation and print-agent behavior remain in place.

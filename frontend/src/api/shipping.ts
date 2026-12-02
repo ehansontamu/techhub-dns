@@ -62,9 +62,19 @@ export interface Shipment {
     last_error: string | null;
 }
 
-export interface ShippingQueueOrder {
+export interface OriginalDeliveryDetails {
+    recipient_name: string;
+    location: string;
+    address: { company: string; address1: string; address2: string; city: string; state: string; postal_code: string; country: string };
+}
+
+export interface ShippingOrderReference {
     id: string;
     order_number: string;
+    delivery_details?: OriginalDeliveryDetails;
+}
+
+export interface ShippingQueueOrder extends ShippingOrderReference {
     recipient_name: string | null;
     city: string;
     products: Array<{ product_id: string; name: string; quantity: number }>;
@@ -80,7 +90,7 @@ export interface ShippingQueue {
 export interface ShipmentHistoryRow {
     id: string;
     order_id: string;
-    orders: Array<{ id: string; order_number: string }>;
+    orders: ShippingOrderReference[];
     status: string;
     environment: string | null;
     created_at: string | null;
@@ -104,7 +114,7 @@ export interface ShipmentHistory {
 
 export interface ShippingWorkspace {
     order_ids: string[];
-    orders: Array<{ id: string; order_number: string }>;
+    orders: ShippingOrderReference[];
     contact_id: string | null;
     order_number: string;
     order_status: string;

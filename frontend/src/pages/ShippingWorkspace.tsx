@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { shippingApi } from "../api/shipping";
@@ -10,6 +10,8 @@ import { Input } from "../components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "../components/ui/dialog";
 import { extractApiErrorMessage } from "../utils/apiErrors";
 import { useAuth } from "../contexts/AuthContext";
+import { OriginalOrderDeliveryDetails } from "../components/shipping/OriginalOrderDeliveryDetails";
+import { shippingStatusLabel } from "../components/shipping/shippingStatus";
 
 type BoxSettings = Omit<ShippingBox, "items"> & { key: string };
 
@@ -24,9 +26,6 @@ function nextBoxName(boxes: BoxSettings[]) {
 
 function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: string; refresh: () => void }) {
     const { isAdmin } = useAuth();
-    const navigate = useNavigate();
-    const client = useQueryClient();
-    const [releaseConfirm, setReleaseConfirm] = useState(false);
     const shipment = data.shipment;
     const [recipient, setRecipient] = useState<Recipient>(shipment?.draft.recipient ?? data.recipient);
     const units = data.items.flatMap(item => Array.from({ length: item.quantity }, (_, index) => ({ ...item, unit: index + 1, key: `${item.order_id}:${item.product_id}:${index}` })));
@@ -86,17 +85,6 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
             return { name: box.name, use_as_box: box.use_as_box, items: [...counts.values()] };
         }),
     });
-    const release = useMutation({
-        mutationFn: () => shippingApi.releasePacking(orderId, shipment!.id, shipment!.revision),
-        onSuccess: async result => {
-            setReleaseConfirm(false);
-            client.removeQueries({ queryKey: ["shipping-workspace"] });
-            await Promise.all([client.invalidateQueries({ queryKey: ["shipping-queue"] }), client.invalidateQueries({ queryKey: ["shipping-history"] })]);
-            navigate(`/shipping?${new URLSearchParams({ orders: result.order_ids.join(",") })}`);
-            toast.success("Draft released. Change your selection, then pack again.");
-        },
-        onError: (error: unknown) => { setReleaseConfirm(false); refresh(); toast.error(extractApiErrorMessage(error, "Could not release the draft")); },
-    });
     const save = useMutation({
         mutationFn: () => shippingApi.save(orderId, buildPlan(), shipment?.revision ?? 0),
         onSuccess: () => { toast.success("Packing saved. Get the cheapest FedEx price."); setDirty(false); refresh(); },
@@ -117,7 +105,7 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
         onSuccess: () => { toast.success("Prices loaded; the cheapest eligible service is selected"); refresh(); },
         onError: (error: unknown) => toast.error(extractApiErrorMessage(error, "Could not retrieve FedEx prices")),
     });
-    const busy = release.isPending || save.isPending || create.isPending || rates.isPending;
+    const busy = save.isPending || create.isPending || rates.isPending;
     const recipientAllowed = manualOverride ? isAdmin : !!selectedContact && !contactChanged;
     const quote = shipment?.draft.rate_quote;
     const selectedRate = quote?.options.find(option => option.service_type === shipment?.draft.service_type);
@@ -146,16 +134,15 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
         <section className="rounded-xl border border-border p-4 text-sm">
             <strong>{data.orders.length} selected order(s)</strong>
             <p>{data.orders.map(order => order.order_number).join(" · ")}</p>
-            <p className="mt-1 text-muted-foreground">Pack these orders together and choose one shared shipping recipient below. Each unit remains linked to its original order.</p>
         </section>
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm">
-            <strong>FedEx sandbox</strong> — test labels are not valid for real shipping. Creating labels does not mark an order delivered or schedule a pickup.
+            <strong>FedEx sandbox</strong> — test labels are not valid for real shipping.
             {!data.config.configured && <p className="mt-2">{isAdmin ? `Setup needed: ${data.config.missing.join(", ")}.` : "FedEx setup needs an administrator."} You can save packing while setup is completed.</p>}
         </div>
         {!data.eligible && <p role="alert" className="text-sm">This order must complete shipping QA and be in the Shipping queue before a shipment can be created.</p>}
         {shipment?.last_error && <div role="alert" className="rounded-xl border border-destructive/50 p-4 text-sm">{shipment.last_error}</div>}
         {shipment && !editable && <section className="rounded-xl border border-border p-5 space-y-3">
-            <h2 className="text-lg font-semibold">Shipment: {shipment.status.replace(/_/g, " ")}</h2>
+            <h2 className="text-lg font-semibold">Shipment: {shippingStatusLabel(shipment.status)}</h2>
             {shipment.status === "needs_review" && <p className="break-all text-xs text-muted-foreground">Give an admin this shipment reference: {shipment.id}</p>}
             {shipment.master_tracking_number && <p>Master tracking: <strong>{shipment.master_tracking_number}</strong></p>}
             {shipment.status === "creating" && <p className="text-sm">FedEx creation was started. The app will not submit it again. If it stays here after a server interruption, ask an admin to reconcile transaction {shipment.id} with FedEx.</p>}
@@ -167,23 +154,11 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
                     <Button variant="outline" onClick={() => void shippingApi.download(orderId, box.index, true).catch(error => toast.error(extractApiErrorMessage(error, "Download failed")))}>Download carrier original</Button>
                     <Button disabled={reprint.isPending || box.print_jobs.some(job => ["pending", "claimed"].includes(job.status))} onClick={() => reprint.mutate(box.index)}>Reprint saved label</Button></div>
             </div>)}
-            <p className="text-xs text-muted-foreground">Printable PDFs use a 4 × 6 page and trim blank margins without shrinking the label. The carrier original is retained for review. A completed print job means the workstation submitted the label to the printer. Check the physical output before applying it. Sandbox testing leaves dock and carrier-handoff records unchanged.</p>
         </section>}
-        {editable && shipment && <section className="space-y-3 rounded-xl border border-border p-5">
-            <h2 className="font-semibold">Change the selected orders</h2>
-            <p className="text-sm text-muted-foreground">This draft reserves its orders. Release it to return them to the queue and add or remove orders. You will need to pack and review the new selection again.</p>
-            <Button variant="outline" disabled={busy} onClick={() => setReleaseConfirm(true)}>Release draft and reselect orders</Button>
-        </section>}
-        <Dialog open={releaseConfirm && editable} onOpenChange={value => { if (!release.isPending) setReleaseConfirm(value); }}><DialogContent>
-            <DialogHeader><DialogTitle>Release this packing draft?</DialogTitle><DialogDescription>This releases all {data.orders.length} order(s) in this draft and clears its packing, recipient selection and price. The orders remain QA-ready and will be selected in the queue so you can add or remove them. No FedEx shipment or label will be cancelled.</DialogDescription></DialogHeader>
-            <DialogFooter><Button variant="outline" disabled={release.isPending} onClick={() => setReleaseConfirm(false)}>Keep draft</Button><Button disabled={busy} onClick={() => release.mutate()}>{release.isPending ? "Releasing draft…" : "Release draft"}</Button></DialogFooter>
-        </DialogContent></Dialog>
         <fieldset disabled={!editable || busy || !data.eligible} className="min-w-0 space-y-6 disabled:opacity-70">
             <section className="rounded-xl border border-border p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">1. Assign products to packages</h2>
                     <Link to="/shipping/products" className="text-sm underline">Product weights</Link></div>
-                <p className="text-sm text-muted-foreground">Choose Box 1, Box 2, or another numbered box for each unit. Choose “Use as box” for a monitor or other product shipping in its own carton.</p>
-                <p className="text-sm">Available numbered boxes: <strong>{boxes.filter(box => !box.use_as_box).map(box => box.name).join(", ")}</strong></p>
                 {missingWeights && <p role="alert" className="text-sm text-amber-600">Some products need saved weights before shipment creation.</p>}
                 <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Product / unit</th><th className="p-2">Weight (lb)</th><th className="p-2">Package</th></tr></thead><tbody>
                     {units.map(unit => <tr key={unit.key} className="border-t border-border"><td className="p-2"><span className="block text-xs text-muted-foreground">{unit.order_number}</span>{unit.name} <span className="text-muted-foreground">({unit.unit} of {unit.quantity})</span></td><td className="p-2">{unit.weight_lb ?? "Missing"}</td>
@@ -195,7 +170,6 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
                 <p className="text-xs text-muted-foreground">{unassigned} unit(s) unassigned · {activeBoxes.length} package(s)</p>
             </section>
             <section className="rounded-xl border border-border p-5 space-y-4"><h2 className="text-lg font-semibold">2. Calculated package weights</h2>
-                <p className="text-sm text-muted-foreground">Each package uses the sum of its products’ saved weights. No extra packing weight is added.</p>
                 {activeBoxes.length === 0 && <p className="text-sm">Assign products above to configure their boxes.</p>}
                 {activeBoxes.map(box => {
                     const productWeight = units.filter(unit => assignments[unit.key] === box.key).reduce((sum, unit) => sum + (unit.weight_lb ?? 0), 0);
@@ -207,8 +181,9 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
                 })}
             </section>
             <section className="rounded-xl border border-border p-5 space-y-4"><h2 className="text-lg font-semibold">3. Confirm recipient</h2>
+                <div className="grid gap-4 lg:grid-cols-2">
+                    <OriginalOrderDeliveryDetails orders={data.orders} />
                 <div className="rounded-lg bg-muted/30 p-4 space-y-3">
-                    <p className="text-sm">Choose the saved contact that should receive this shipment. All {data.orders.length} selected order{data.orders.length === 1 ? "" : "s"} will ship to this contact. The original order names or addresses can differ.</p>
                     <label className="block text-sm">Search saved contacts<Input aria-label="Search FedEx contacts" placeholder="Search city, location, name, or address…" value={contactSearch} onChange={e => setContactSearch(e.target.value)} /></label>
                     <label className="block text-sm font-medium">Ship to saved FedEx contact<select aria-label="Ship to saved FedEx contact" className="mt-1 block w-full rounded-md border border-input bg-background p-3 font-normal" disabled={contactsQuery.isPending} value={manualOverride ? "" : selectedContact} onChange={e => {
                         const contact = contacts.find(item => item.id === e.target.value);
@@ -224,8 +199,7 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
                     {contactChanged && !manualOverride && <p role="alert" className="text-sm text-amber-700">This saved contact changed. Use its updated details, then save packing and refresh the price. <Button variant="outline" onClick={() => { if (savedContact) { setRecipient({ ...savedContact.recipient }); setDirty(true); } }}>Use updated contact</Button></p>}
                     <div className="flex flex-wrap items-center gap-4"><Button variant="outline" disabled={contactsQuery.isFetching} onClick={() => void contactsQuery.refetch()}>{contactsQuery.isFetching ? "Loading contacts…" : "Refresh contacts"}</Button><Link to="/shipping/contacts" className="text-sm underline">Manage address book</Link></div>
                 </div>
-                {!selectedContact && !manualOverride && <p className="text-sm text-muted-foreground">{data.orders.length > 1 ? "Primary order recipient" : "Order recipient"}: {data.recipient.name || "Not provided"}{data.recipient.city ? ` · ${data.recipient.city}` : ""}. Choose the actual shipping contact above to fill in the recipient and address.</p>}
-                <p className="text-sm text-muted-foreground">Anyone preparing a shipment can choose a saved contact. Selecting a contact fills in its recipient, phone, and address. Typing a one-off address requires an admin.</p>
+                </div>
                 {isAdmin && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={manualOverride} onChange={e => { setManualOverride(e.target.checked); setSelectedContact(""); setSelectedContactLabel(""); setDirty(true); }} />One-off address override (admin only)</label>}
                 {manualOverride && <p className="text-sm text-amber-700">One-off address: this will not be added to the shared address book. An admin must complete this shipment.</p>}
                 {recipient.country !== "US" && <p role="alert" className="text-sm text-amber-600">Destination country: {recipient.country}. International shipments require a separate workflow and cannot be created here.</p>}
@@ -242,14 +216,12 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
             {shipment.draft.computed_boxes?.map((box, index) => <p key={index} className="text-sm">{box.name}: {box.items.reduce((sum, item) => sum + item.quantity, 0)} unit(s), {box.shipping_weight_lb} lb</p>)}
             <p className="text-sm">{shipment.draft.recipient.name} · {shipment.draft.recipient.address1}, {shipment.draft.recipient.city}, {shipment.draft.recipient.state} {shipment.draft.recipient.postal_code}</p>
             <h2 className="pt-3 text-lg font-semibold">4. Lowest-price FedEx service</h2>
-            <p className="text-sm text-muted-foreground">Only the cheapest eligible FedEx service and its whole-shipment estimate are shown. Estimates use weight only; final carrier charges may change.</p>
             <Button variant="outline" disabled={!data.config.configured || !data.eligible || !recipientAllowed || busy} onClick={() => rates.mutate()}>{rates.isPending ? "Getting FedEx prices…" : quote ? "Refresh FedEx prices" : "Get FedEx prices"}</Button>
             {selectedRate && !quoteExpired && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4 text-sm">
-                <span>{selectedRate.name}<span className="ml-2 text-xs text-emerald-700">Cheapest eligible service</span></span>
+                <span>{selectedRate.name}</span>
                 <strong>{price(selectedRate.amount, selectedRate.currency)}</strong>
             </div>}
             {quoteExpired && <p role="alert" className="text-sm text-amber-600">Prices expired. Refresh before creating the shipment.</p>}
-            {selectedRate && !quoteExpired && <p className="text-sm font-medium">Selected: {selectedRate.name} · Estimated total {price(selectedRate.amount, selectedRate.currency)}</p>}
             <Button disabled={!data.config.configured || !data.eligible || !recipientAllowed || busy || !selectedRate || quoteExpired} onClick={() => setConfirm(true)}>Create FedEx sandbox shipment & print labels</Button>
         </section>}
         <Dialog open={confirm} onOpenChange={value => { if (!create.isPending) setConfirm(value); }}><DialogContent><DialogHeader><DialogTitle>{highCost ? "Hey, are you sure?" : "Create sandbox shipment?"}</DialogTitle></DialogHeader>

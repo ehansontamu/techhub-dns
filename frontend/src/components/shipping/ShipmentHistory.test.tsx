@@ -45,3 +45,11 @@ it("offers retry and an empty state", async () => {
     const user = open(); await user.click(await screen.findByRole("button", { name: "Retry history" }));
     expect(await screen.findByText("No saved shipments yet.")).toBeInTheDocument();
 });
+
+
+it("calls an unfinished shipment a packing plan", async () => {
+    vi.mocked(shippingApi.history).mockResolvedValue({ ...data, shipments: [{ ...data.shipments[0], status: "draft" }] });
+    open(); await screen.findByText("Packing plan", { exact: true });
+    expect(screen.getByRole("link", { name: "Continue packing" })).toBeInTheDocument();
+    expect(screen.queryByText(/draft/i)).not.toBeInTheDocument();
+});

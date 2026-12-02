@@ -1,0 +1,30 @@
+feat(shipping): move plan clearing to order selection and show source locations
+
+Let staff clear an unfinished packing plan directly from the ready-order list,
+without opening the packing workspace first. Replace visible draft terminology
+with Packing plan and remove repeated helper text from the shipment workflow.
+
+Order-selection controls
+- Add Continue packing and Clear packing plan on each eligible saved-plan row.
+- Inspect the current plan, list every member, and confirm before clearing it.
+- Keep packing plan cancels; confirmed clearing selects returned members in place.
+- Preserve other selected orders up to the batch limit and clear the search.
+- Keep exact shipment/revision checks and existing safeguards against carrier creation.
+- Use the Packing plan label consistently in ready orders, history and status text.
+
+Original order context
+- Add read-only per-order delivery references to queue/workspace responses.
+- Show original location/address on order cards and beside the contact picker.
+- Retain each selected order's requester, location, street/suite and city/state/ZIP.
+- Keep source details unchanged when choosing another saved FedEx contact.
+- Open full order details in a separate tab to preserve current packing choices.
+- Render missing fields honestly and text safely without HTML interpretation.
+
+Reduce repeated guidance and duplicate price summaries while retaining required
+alerts, sandbox identification, calculated weights, quotes and confirmations.
+Update README, setup/workflow guides, focused regression tests and push instructions.
+No database migration, added dependency or private environment change is required.
+
+Validation: 108 focused backend tests, 35 frontend tests, frontend lint/build,
+error-handler checks and a fictional mocked Chromium workflow passed. No live
+FedEx transaction or physical printer job was performed.

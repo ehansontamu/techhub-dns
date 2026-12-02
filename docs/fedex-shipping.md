@@ -100,45 +100,58 @@ Previously stored HTML names are resolved safely on read without deleting produc
 or weights. No data migration is required for this naming correction. Names are
 shown as ordinary React text; the app does not render description HTML.
 
-## Change orders in a saved draft
+## Change orders in a saved packing plan
 
-Opening unsaved packing does not reserve orders. Saving packing does. If a ready
-order has a grey checkbox and **Open shipment · draft**, it is a member of a saved
-draft, including a draft from an earlier session. Open that shipment to continue
-editing its boxes, or use **Release draft and reselect orders**.
+Opening unsaved packing does not reserve orders. Saving packing does. A grey
+checkbox means the order belongs to a saved packing plan. On **Shipping → Ready
+orders**, **Continue packing** resumes that plan; **Clear packing plan** opens the
+confirmation directly on the order-selection screen. The workspace no longer
+contains the clear action.
 
-The release dialog explains that all member orders are released together, and the
-saved packing, recipient selection and quote are cleared. **Keep draft** cancels
-without changing anything. **Release draft** returns the members preselected in
-the queue so any can be removed, including the previous primary order. Repack,
-choose the recipient, save and quote the new selection. QA, saved product weights,
-the address book and actual handoff state are preserved.
+The confirmation loads the current plan and lists all its member orders, including
+members outside the current search. **Keep packing plan** changes nothing.
+Confirming **Clear packing plan** releases all members together and clears boxes,
+recipient selection and quote. Members become available and are selected on the
+same screen, alongside any other selected orders up to the 50-order limit. Search
+is cleared so the returned orders are visible. Staff can remove any member,
+including the previous primary order, add others, repack, save and quote again.
+QA, product weights, contacts and carrier-handoff state remain unchanged.
 
-The server checks the exact shipment ID and revision, claims release atomically
-against save/rate/create operations, releases every member reservation and records
-an audit snapshot on the primary order plus release events on all members. New
-drafts use revisions above prior releases so stale tabs cannot submit a replacement
-plan accidentally. Created, processing and unknown-outcome shipments, and drafts
-with saved carrier responses, labels or tracking, cannot be released. This action
-does not cancel a shipment at FedEx. A definitive rejected attempt can be released
-when it contains no carrier result or label. Released drafts leave the shipment list
-but remain recorded in the order audit.
+The existing server release endpoint still checks exact shipment ID, revision and
+status atomically against save/rate/create operations. It retains the audit
+snapshot and protects replacement plans from stale tabs. Created, processing,
+uncertain or carrier-artifact-bearing shipments cannot be cleared. This is not a
+FedEx cancellation. Internal stored statuses and API field names stay compatible;
+the interface calls an unfinished shipment a **Packing plan**.
+
+## Original order delivery references
+
+The order-selection cards show each order's original delivery location and address.
+During recipient selection, **Original order delivery details** displays every
+selected order beside the saved-contact picker: order number, requester name,
+location, company, street, suite/room, city/state/ZIP and country. Long batches
+scroll within the reference panel. **Open original order details** opens a new tab.
+
+These references come from each order's stored delivery location and shipping
+address; they are never filled from the selected shipping contact. Missing details
+remain marked as unlisted, with an order-details link. Selecting a saved contact
+updates the shipment recipient while retaining references such as Dallas 3300 and
+Dallas 3302. No city/address matching prerequisite is reintroduced. Values render
+as React text. Repeated guidance and duplicate price summaries are removed while
+operational errors, missing weights, unassigned counts and confirmations remain.
 
 ## Shipment history
 
-Open **Shipping → Shipment history** for saved drafts, attempts and labels. It reads
-local records only and shows one entry per shipment, newest first, 25 per page.
-Search accepts any member order number or master tracking number. It shows the
-recipient, city/state, package count, label status, service, sandbox environment,
-saved time and quoted estimate. Estimates are not final billed charges. History
-continues to show shipments after manual carrier handoff removes their orders
-from the ready queue. Existing data appears without an import or migration.
+**Shipping → Shipment history** shows saved packing plans, attempts and labels,
+including after handoff. It reads local records, newest first, 25 per page, with
+search by any member order number or master tracking. Each batch appears once with
+recipient, package count, label status, service, environment, saved time and quoted
+estimate. Estimates are not final billed charges.
 
-**Open draft** resumes packing. **Open shipment / labels** reopens saved labels for
-download/reprint; opening history does not create a carrier transaction or print.
-The workspace link returns to the history tab. Existing authentication applies;
-raw carrier payloads, account credentials and encoded PDFs are excluded from list
-responses. The label download and print-agent authorization paths are unchanged.
+**Continue packing** resumes an unfinished plan. **Open shipment / labels** reopens
+saved PDFs for download/reprint. History does not create carrier transactions or
+print jobs. Credentials, raw carrier payloads and encoded PDFs stay excluded from
+list responses. Label downloads, cropping and print-agent authorization are unchanged.
 
 ## Server setup
 
