@@ -19,11 +19,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo '::notice title=PythonAnywhere runtime configuration::Verify the Web startup command below. Git deployment does not update it. Restart the target Always-on scheduler after deploying scheduler changes.'
+          echo '::notice title=PythonAnywhere runtime configuration::Read docs/setup/delivery-proof-production-handoff.md before dev-to-main promotion. Verify the Web startup command below. It is read-only in the experimental Web UI; changing it requires manual website-entry recreation with brief downtime. Restart the target Always-on scheduler after deploying scheduler changes.'
           cat <<'PYTHONANYWHERE_RUNTIME' | tee -a "$GITHUB_STEP_SUMMARY"
           ## PythonAnywhere runtime checklist
 
           These are manual checks. This workflow does not verify or change the Web startup commands.
+
+          Before promoting dev to main, read the [delivery photo production handoff](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/setup/delivery-proof-production-handoff.md). It includes acceptance checks, production preflight, startup recreation, scheduler verification, and rollback. Verify current settings rather than treating the dated dev observations as current server state.
+
+          The experimental Web UI command is read-only. Save the current website configuration and follow the manual CLI recreation procedure in `docs/setup/deployment.md` if it differs. This briefly interrupts that environment; the workflow never deletes or recreates a website automatically.
 
           **Dev — dev-techhub.pythonanywhere.com**
           ```bash

@@ -27,6 +27,12 @@ Primary areas:
 - `backend/wsgi.py` - PythonAnywhere WSGI entrypoint.
 - `ops/print_agent/` - standalone workstation print agent.
 - `scripts/deploy.sh` - deployment automation; do not run unless explicitly requested.
+- For delivery photo release testing or PythonAnywhere dev-to-main promotion,
+  read `docs/setup/delivery-proof-production-handoff.md` and
+  `docs/setup/deployment.md`. They cover the manual web-command change,
+  scheduler restart, acceptance checks, and rollback that GitHub Actions does
+  not perform. Reverify live settings; the handoff's dated observations are
+  not confirmation of the current server state.
 - `codemap.md` and nested `codemap.md` files - repository maps. Check these before broad refactors.
 
 High-level runtime flow:
