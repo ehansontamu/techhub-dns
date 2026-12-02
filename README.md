@@ -350,7 +350,7 @@ See [Product Checker](docs/product-checker.md) for comparison scope, exclusions,
 | `backend/run_scheduler.py` | Separate polling, webhook maintenance, inventory refresh, and authorized compatibility-publication retry jobs |
 | `ops/print_agent/agent.py` | Optional Windows workstation worker for physical printing |
 
-PythonAnywhere uses [backend/wsgi.py](backend/wsgi.py) for the web app and a separate Always-on task for the scheduler. Session cleanup and audit archival also have a traffic-driven maintenance path. GitHub Actions invokes [scripts/deploy.sh](scripts/deploy.sh) over SSH for configured deployments; see [deployment setup](docs/setup/deployment.md).
+The current PythonAnywhere experimental hosting entries run Gunicorn against `app.main:app`; [backend/wsgi.py](backend/wsgi.py) is also available for WSGI hosting. A separate Always-on task runs the scheduler. Session cleanup and audit archival also have a traffic-driven maintenance path. GitHub Actions invokes [scripts/deploy.sh](scripts/deploy.sh) over SSH for configured deployments; see [deployment setup](docs/setup/deployment.md) and the [delivery photo production handoff](docs/setup/delivery-proof-production-handoff.md) for the manual runtime steps.
 
 ---
 
@@ -531,6 +531,7 @@ Start here: [docs/guide/index.md](docs/guide/index.md)
 | [docs/reference/configuration.md](docs/reference/configuration.md) | Configuration reference |
 | [docs/reference/troubleshooting.md](docs/reference/troubleshooting.md) | Troubleshooting |
 | [docs/setup/deployment.md](docs/setup/deployment.md) | Deployment and auto-deploy setup |
+| [docs/setup/delivery-proof-production-handoff.md](docs/setup/delivery-proof-production-handoff.md) | Delivery photo acceptance tests, dev-to-main runtime changes, scheduler verification, and rollback |
 | [docs/setup/authentication.md](docs/setup/authentication.md) | Microsoft Entra OIDC, SAML fallback, and Graph service configuration |
 | [docs/setup/teams-notifications.md](docs/setup/teams-notifications.md) | Power Automate Teams notifications |
 | [docs/product-checker.md](docs/product-checker.md) | Product comparison rules, reports, and scan lifecycle |
