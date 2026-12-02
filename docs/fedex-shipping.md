@@ -100,6 +100,46 @@ Previously stored HTML names are resolved safely on read without deleting produc
 or weights. No data migration is required for this naming correction. Names are
 shown as ordinary React text; the app does not render description HTML.
 
+## Change orders in a saved draft
+
+Opening unsaved packing does not reserve orders. Saving packing does. If a ready
+order has a grey checkbox and **Open shipment · draft**, it is a member of a saved
+draft, including a draft from an earlier session. Open that shipment to continue
+editing its boxes, or use **Release draft and reselect orders**.
+
+The release dialog explains that all member orders are released together, and the
+saved packing, recipient selection and quote are cleared. **Keep draft** cancels
+without changing anything. **Release draft** returns the members preselected in
+the queue so any can be removed, including the previous primary order. Repack,
+choose the recipient, save and quote the new selection. QA, saved product weights,
+the address book and actual handoff state are preserved.
+
+The server checks the exact shipment ID and revision, claims release atomically
+against save/rate/create operations, releases every member reservation and records
+an audit snapshot on the primary order plus release events on all members. New
+drafts use revisions above prior releases so stale tabs cannot submit a replacement
+plan accidentally. Created, processing and unknown-outcome shipments, and drafts
+with saved carrier responses, labels or tracking, cannot be released. This action
+does not cancel a shipment at FedEx. A definitive rejected attempt can be released
+when it contains no carrier result or label. Released drafts leave the shipment list
+but remain recorded in the order audit.
+
+## Shipment history
+
+Open **Shipping → Shipment history** for saved drafts, attempts and labels. It reads
+local records only and shows one entry per shipment, newest first, 25 per page.
+Search accepts any member order number or master tracking number. It shows the
+recipient, city/state, package count, label status, service, sandbox environment,
+saved time and quoted estimate. Estimates are not final billed charges. History
+continues to show shipments after manual carrier handoff removes their orders
+from the ready queue. Existing data appears without an import or migration.
+
+**Open draft** resumes packing. **Open shipment / labels** reopens saved labels for
+download/reprint; opening history does not create a carrier transaction or print.
+The workspace link returns to the history tab. Existing authentication applies;
+raw carrier payloads, account credentials and encoded PDFs are excluded from list
+responses. The label download and print-agent authorization paths are unchanged.
+
 ## Server setup
 
 Apply the additive migration using the existing deployment process:
@@ -143,6 +183,44 @@ dev server's private `backend/.env`, reload the web app before refreshing this
 panel. Changing a local `.env` does not change the deployed server. Save a packing
 plan and choose **Get FedEx prices** to test OAuth and Rates API access. Create a
 sandbox shipment to verify Ship API access; printing needs the test workstation.
+
+## Printable PDF sizing and the print queue
+
+The source FedEx PDF remains saved unchanged. The ordinary label download and the
+print-agent file endpoint prepare the same 4 × 6-inch (288 × 432-point) PDF. An
+already-correct page is retained byte-for-byte. On larger pages, only blank margins
+are trimmed, with extra whitespace retained around visible content. A landscape
+6 × 4 label is rotated. Original text and barcode vector objects are copied at 1:1;
+the rendering pass locates margins and is not the printed label. Malformed, blank,
+multi-page or oversized-content PDFs are refused rather than silently clipping or
+shrinking. **Download carrier original** bypasses preparation for inspection.
+
+A hosting operator must install the new dependency **before testing prepared
+labels**. From a PythonAnywhere Bash console on the dev server:
+
+```bash
+cd /home/techhub/techhub-dns-dev/backend
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Use the virtualenv actually configured for the dev app if it differs. The existing
+deploy script installs frontend dependencies but does not install backend
+requirements. The new `PyMuPDF==1.26.7` dependency is server-side; the Windows agent
+requires no new package or code change. Missing installation produces an actionable
+label-preparation error, without preventing app startup or original PDF download.
+
+The backend queues one `shipping_label` job per package. The workstation agent
+polls for pending jobs (every 15 seconds by default) and also supports existing
+`print_job_available` wake-ups. Label printing works through polling without a
+websocket notification. It claims jobs through its authenticated API, downloads
+the prepared PDF and sends it through
+SumatraPDF to `LABEL_PRINTER_NAME` with `noscale`. It then acknowledges completion
+or reports failure. Picklists continue to use `PRINTER_NAME`. Opening history or
+normalizing a label does not queue another job. Reprint explicitly queues a saved
+label without a new FedEx shipment. Job completion confirms submission to the
+printer, not a physical scan. Set the Brother driver's stock size to 4 × 6 and
+verify the complete label and barcode on actual stock. Media sizing cannot be
+verified from this cloud environment.
 
 ## Brother QL-1110NWB setup
 

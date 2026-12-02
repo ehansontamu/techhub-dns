@@ -77,6 +77,31 @@ export interface ShippingQueue {
     orders: ShippingQueueOrder[];
 }
 
+export interface ShipmentHistoryRow {
+    id: string;
+    order_id: string;
+    orders: Array<{ id: string; order_number: string }>;
+    status: string;
+    environment: string | null;
+    created_at: string | null;
+    updated_at: string | null;
+    recipient_name: string;
+    city: string;
+    state: string;
+    service_type: string | null;
+    estimated_cost: string | null;
+    currency: string | null;
+    package_count: number;
+    master_tracking_number: string | null;
+}
+
+export interface ShipmentHistory {
+    shipments: ShipmentHistoryRow[];
+    page: number;
+    page_size: number;
+    total: number;
+}
+
 export interface ShippingWorkspace {
     order_ids: string[];
     orders: Array<{ id: string; order_number: string }>;
@@ -98,6 +123,10 @@ export const shippingApi = {
         name: product.name, sku: product.sku || "", weight_lb: product.weight_lb,
     }),
     importProducts: async (): Promise<{ imported: number }> => (await apiClient.post("/shipping/products/import", {}, { timeout: 180000 })).data,
+    history: async (page = 1, search = ""): Promise<ShipmentHistory> =>
+        (await apiClient.get("/shipping/history", { params: { page, search } })).data,
+    releasePacking: async (orderId: string, shipmentId: string, revision: number): Promise<{ order_ids: string[] }> =>
+        (await apiClient.post(`/shipping/orders/${orderId}/packing/release`, { shipment_id: shipmentId, expected_revision: revision })).data,
     queue: async (): Promise<ShippingQueue> => (await apiClient.get("/shipping/queue")).data,
     workspace: async (orderId: string, orders = "", contact = ""): Promise<ShippingWorkspace> =>
         (await apiClient.get(`/shipping/orders/${orderId}`, { params: { orders, contact } })).data,
@@ -113,12 +142,12 @@ export const shippingApi = {
     rates: async (orderId: string, revision: number): Promise<Shipment> =>
         (await apiClient.post(`/shipping/orders/${orderId}/rates`, { expected_revision: revision }, { timeout: 80000 })).data,
     print: async (orderId: string, index: number) => apiClient.post(`/shipping/orders/${orderId}/labels/${index}/print`),
-    download: async (orderId: string, index: number) => {
-        const response = await apiClient.get<Blob>(`/shipping/orders/${orderId}/labels/${index}`, { responseType: "blob" });
+    download: async (orderId: string, index: number, original = false) => {
+        const response = await apiClient.get<Blob>(`/shipping/orders/${orderId}/labels/${index}`, { responseType: "blob", params: original ? { original: "1" } : undefined });
         const url = URL.createObjectURL(response.data);
         const link = document.createElement("a");
         link.href = url;
-        link.download = `fedex-${orderId}-box-${index + 1}.pdf`;
+        link.download = `${original ? "fedex-carrier-original" : "fedex-4x6"}-${orderId}-box-${index + 1}.pdf`;
         link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     },

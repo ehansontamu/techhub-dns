@@ -43,9 +43,16 @@ def plan(boxes=None, revision=0):
 
 
 def carrier_reply(count):
+    from io import BytesIO
+    from reportlab.pdfgen.canvas import Canvas
+    buffer = BytesIO()
+    canvas = Canvas(buffer, pagesize=(288, 432), invariant=1)
+    canvas.drawString(18, 400, "Sandbox test label")
+    canvas.save()
+    label = base64.b64encode(buffer.getvalue()).decode()
     return {"output": {"transactionShipments": [{"masterTrackingNumber": "master-test", "pieceResponses": [
         {"trackingNumber": f"tracking-{i}", "packageSequenceNumber": i + 1,
-         "packageDocuments": [{"contentType": "LABEL", "encodedLabel": base64.b64encode(b"%PDF-1.4\ntest label").decode()}]}
+         "packageDocuments": [{"contentType": "LABEL", "encodedLabel": label}]}
         for i in range(count)
     ]}]}}
 

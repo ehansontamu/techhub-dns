@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { shippingApi } from "../api/shipping";
@@ -22,12 +22,13 @@ const empty = { ...row("empty", "TH-EMPTY", ""), products: [] };
 const clients: QueryClient[] = [];
 function Destination() {
     const location = useLocation();
-    return <output aria-label="Prepared order batch">{location.pathname}{location.search}</output>;
+    const navigate = useNavigate();
+    return <><output aria-label="Prepared order batch">{location.pathname}{location.search}</output><button onClick={() => navigate(-1)}>Browser back</button></>;
 }
-function openQueue() {
+function openQueue(initial = "/shipping") {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     clients.push(client);
-    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={["/shipping"]}><Routes>
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initial]}><Routes>
         <Route path="/shipping" element={<Shipping />} /><Route path="/shipping/orders/:id" element={<Destination />} />
     </Routes></MemoryRouter></QueryClientProvider>);
     const user = userEvent.setup();
@@ -99,4 +100,24 @@ describe("Order-first shipping queue", () => {
         const user = openQueue(); await user.click(await screen.findByRole("button", { name: "Retry" }));
         await waitFor(() => expect(screen.getByLabelText("Select TH000178")).toBeEnabled());
     });
+});
+
+
+it("restores unsaved batch selection after browser Back and permits changing orders", async () => {
+    const user = openQueue();
+    await user.click(await screen.findByLabelText("Select TH000178"));
+    await user.click(screen.getByLabelText("Select TH000196-P"));
+    await user.click(screen.getByRole("button", { name: "Pack 2 orders together" }));
+    await user.click(screen.getByRole("button", { name: "Browser back" }));
+    expect(await screen.findByLabelText("Select TH000178")).toBeChecked();
+    expect(screen.getByLabelText("Select TH000196-P")).toBeChecked();
+    await user.click(screen.getByLabelText("Select TH000178"));
+    expect(screen.getByLabelText("Select TH000178")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Pack 1 order" })).toBeEnabled();
+});
+
+it("restores released order selection from the return URL", async () => {
+    openQueue("/shipping?orders=order-1,order-2");
+    expect(await screen.findByLabelText("Select TH000178")).toBeChecked();
+    expect(screen.getByLabelText("Select TH000196-P")).toBeChecked();
 });

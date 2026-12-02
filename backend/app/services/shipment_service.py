@@ -7,9 +7,11 @@ from decimal import Decimal, ROUND_UP
 
 import httpx
 from pydantic import ValidationError as SchemaError
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
+from app.models.audit_log import SystemAuditLog
 from app.models.order import Order, OrderStatus, ShippingWorkflowStatus
 from app.models.print_job import PrintJob, PrintJobStatus
 from app.models.shipment import Shipment, ShippingProduct
@@ -117,6 +119,45 @@ class ShipmentService:
         # Keep former response keys for open browser tabs from before this deployment.
         # New clients use the flat orders list and choose a shipment recipient explicitly.
         return {"orders": rows, "cities": [], "unmatched": rows}
+
+    def history(self, page: int = 1, search: str = "") -> dict:
+        """Read saved shipments after orders leave the ready queue; never call a carrier."""
+        if not 1 <= page <= 1_000_000 or len(search) > 100:
+            raise ValidationError("Use a positive page number and search up to 100 characters")
+        query = self.db.query(Shipment)
+        term = search.strip()
+        if term:
+            matching_orders = self.db.query(Order.id).filter(Order.inflow_order_id.icontains(term, autoescape=True))
+            matching_shipments = self.db.query(ShipmentOrder.shipment_id).filter(ShipmentOrder.order_id.in_(matching_orders))
+            query = query.filter(or_(Shipment.order_id.in_(matching_orders), Shipment.id.in_(matching_shipments),
+                                     Shipment.master_tracking_number.icontains(term, autoescape=True)))
+        total = query.count()
+        shipments = query.order_by(Shipment.created_at.desc(), Shipment.id.desc()).offset((page - 1) * 25).limit(25).all()
+        memberships = {}
+        if shipments:
+            for row in self.db.query(ShipmentOrder).filter(ShipmentOrder.shipment_id.in_([s.id for s in shipments])).all():
+                memberships.setdefault(row.shipment_id, []).append(row.order_id)
+        ids_by_shipment = {s.id: list(dict.fromkeys([s.order_id, *memberships.get(s.id, [])])) for s in shipments}
+        all_ids = {identifier for ids in ids_by_shipment.values() for identifier in ids}
+        numbers = dict(self.db.query(Order.id, Order.inflow_order_id).filter(Order.id.in_(all_ids)).all()) if all_ids else {}
+        rows = []
+        for shipment in shipments:
+            draft = shipment.draft or {}
+            recipient = draft.get("recipient") or {}
+            options = (draft.get("rate_quote") or {}).get("options") or []
+            rate = options[0] if len(options) == 1 else {}
+            rows.append({
+                "id": shipment.id, "order_id": shipment.order_id,
+                "orders": [{"id": identifier, "order_number": numbers.get(identifier, identifier)} for identifier in ids_by_shipment[shipment.id]],
+                "status": shipment.status, "environment": shipment.environment,
+                "created_at": to_utc_iso_z(shipment.created_at), "updated_at": to_utc_iso_z(shipment.updated_at),
+                "recipient_name": recipient.get("name", ""), "city": recipient.get("city", ""),
+                "state": recipient.get("state", ""), "service_type": draft.get("service_type"),
+                "estimated_cost": rate.get("amount"), "currency": rate.get("currency"),
+                "package_count": len(shipment.packages or draft.get("computed_boxes") or draft.get("boxes") or []),
+                "master_tracking_number": shipment.master_tracking_number,
+            })
+        return {"shipments": rows, "page": page, "page_size": 25, "total": total}
 
     @staticmethod
     def serialize(shipment: Shipment | None, db=None) -> dict | None:
@@ -309,6 +350,8 @@ class ShipmentService:
             raise ValidationError("This packing plan uses an older format; save it again before getting prices") from exc
 
     def reviewed_boxes(self, order: Order, shipment: Shipment, revision: int) -> list[dict]:
+        if shipment.revision != revision:
+            raise ConflictError("Packing changed; reload and review it before continuing")
         boxes = self.calculate(order, self.draft_schema(shipment, revision))
         if boxes != shipment.draft["computed_boxes"]:
             raise ConflictError("Product weights or order items changed; save and review packing again")
@@ -371,7 +414,13 @@ class ShipmentService:
         if shipment is None:
             if draft.expected_revision != 0:
                 raise ConflictError("Packing changed; reload before saving")
-            shipment = Shipment(order_id=order_id, draft=data, created_by=actor)
+            # Do not reuse a revision accepted by an old tab before a draft was released.
+            released = self.db.query(SystemAuditLog).filter(
+                SystemAuditLog.entity_type == "order", SystemAuditLog.entity_id.in_(ids),
+                SystemAuditLog.action == "shipping_packing_released",
+            ).all()
+            revision = max([int((entry.audit_metadata or {}).get("revision", 0)) for entry in released], default=0) + 1
+            shipment = Shipment(order_id=order_id, draft=data, created_by=actor, revision=revision)
             self.db.add(shipment)
             try:
                 self.db.flush()
@@ -412,6 +461,37 @@ class ShipmentService:
         self.db.commit()
         self.db.refresh(shipment)
         return shipment
+
+    def release_draft(self, order_id: str, shipment_id: str, revision: int, actor: str) -> list[str]:
+        """Release only an uncreated draft; retain its packing snapshot in the order audit."""
+        self.order(order_id)
+        shipment = self.get(order_id)
+        if not shipment or shipment.id != shipment_id or shipment.revision != revision:
+            raise ConflictError("Packing changed; reload before releasing the draft")
+        if (shipment.status not in {"draft", "rejected"} or shipment.carrier_response is not None
+                or shipment.packages or shipment.master_tracking_number
+                or self.db.query(PrintJob).filter(PrintJob.file_path.like(f"fedex://{shipment.id}/%" )).first()):
+            raise ConflictError("This shipment may already have been created. Its orders cannot be released here")
+        members = [row.order_id for row in self.db.query(ShipmentOrder).filter_by(shipment_id=shipment.id).all()]
+        order_ids = list(dict.fromkeys([shipment.order_id, *members]))
+        snapshot = {"shipment_id": shipment.id, "revision": shipment.revision,
+                    "status": shipment.status, "packing": shipment.draft, "last_error": shipment.last_error}
+        # Claim within this transaction before deleting reservations. The same revision
+        # check protects create/save/rates, preventing a race with carrier submission.
+        claimed = self.db.query(Shipment).filter(
+            Shipment.id == shipment_id, Shipment.revision == revision,
+            Shipment.status.in_(("draft", "rejected")),
+        ).update({"status": "releasing", "revision": Shipment.revision + 1}, synchronize_session=False)
+        if not claimed:
+            raise ConflictError("Packing changed or shipment creation started; reload")
+        self.db.query(ShipmentOrder).filter_by(shipment_id=shipment_id).delete(synchronize_session=False)
+        self.db.delete(shipment)
+        for identifier in order_ids:
+            AuditService(self.db).log_order_action(identifier, "shipping_packing_released", actor,
+                old_value=snapshot if identifier == shipment.order_id else None,
+                audit_metadata={"shipment_id": shipment_id, "revision": revision, "order_ids": order_ids})
+        self.db.commit()
+        return order_ids
 
     def create(self, order_id: str, revision: int, actor: str, *, confirm_high_shipping_cost: bool = False) -> Shipment:
         order = self.order(order_id, ready=True)
@@ -502,8 +582,15 @@ class ShipmentService:
                                                audit_metadata={"print_job_id": job.id, "box": index + 1})
         return job
 
-    def label(self, shipment_id: str, index: int) -> bytes:
+    def label(self, shipment_id: str, index: int, *, original: bool = False) -> bytes:
         shipment = self.db.get(Shipment, shipment_id)
         if not shipment or shipment.status != "created" or index < 0 or index >= len(shipment.packages or []):
             raise NotFoundError("Shipping label")
-        return base64.b64decode(shipment.packages[index]["encoded_label"], validate=True)
+        content = base64.b64decode(shipment.packages[index]["encoded_label"], validate=True)
+        if original:
+            return content
+        try:
+            from app.services.shipping_labels import printable_label_pdf
+        except ImportError as exc:
+            raise ValidationError("Install the updated backend requirements to prepare 4 x 6 labels; the carrier original remains available") from exc
+        return printable_label_pdf(content)

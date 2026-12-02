@@ -37,3 +37,9 @@ to a separate Brother QL-1110NWB Windows queue. Set `LABEL_PRINTER_NAME` to that
 queue's exact name; retain `PRINTER_NAME` for picklists. An empty label printer
 setting preserves picklist-only operation. See [FedEx shipping setup](../../docs/fedex-shipping.md)
 for sandbox configuration, media sizing, and failure recovery.
+
+The backend now supplies prepared 4 × 6 shipping-label pages, trimming blank margins
+without shrinking or rasterizing barcode objects. The original carrier PDF is kept
+for review. The agent still prints labels with SumatraPDF `noscale`; set the Brother
+Windows driver's actual stock size to 4 × 6. Crop preparation and PyMuPDF run on the
+backend, not on this workstation. No new agent dependency is required.

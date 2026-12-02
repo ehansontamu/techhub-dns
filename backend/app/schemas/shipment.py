@@ -61,3 +61,7 @@ class ShipmentCreate(ShippingSchema):
 
 class ShipmentCreationRequest(ShipmentCreate):
     confirm_high_shipping_cost: bool = Field(default=False, strict=True)
+
+
+class PackingRelease(ShipmentCreate):
+    shipment_id: str = Field(min_length=1, max_length=36)

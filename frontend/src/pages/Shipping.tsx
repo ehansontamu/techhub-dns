@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { ordersApi } from "../api/orders";
@@ -8,6 +8,8 @@ import { shippingApi } from "../api/shipping";
 import type { ShippingQueueOrder } from "../api/shipping";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
+import { ShipmentHistory } from "../components/shipping/ShipmentHistory";
 import { invalidateOrderQueries } from "../queries/orders";
 import { ShippingWorkflowStatus } from "../types/order";
 import { extractApiErrorMessage } from "../utils/apiErrors";
@@ -17,9 +19,11 @@ const selectable = (order: ShippingQueueOrder) => !order.shipment_id && order.pr
 export default function Shipping() {
     const navigate = useNavigate();
     const client = useQueryClient();
-    const [search, setSearch] = useState("");
-    const [selected, setSelected] = useState<string[]>([]);
-    const query = useQuery({ queryKey: ["shipping-queue"], queryFn: shippingApi.queue, refetchInterval: 10000 });
+    const [params, setParams] = useSearchParams();
+    const tab = params.get("tab") === "history" ? "history" : "ready";
+    const [search, setSearch] = useState(params.get("search") ?? "");
+    const [selected, setSelected] = useState<string[]>(() => [...new Set((params.get("orders") ?? "").split(",").filter(Boolean))].slice(0, 50));
+    const query = useQuery({ queryKey: ["shipping-queue"], queryFn: shippingApi.queue, refetchInterval: 10000, enabled: tab === "ready" });
     const orders = query.data?.orders ?? [];
     const available = orders.filter(selectable);
     const selectedOrders = available.filter(order => selected.includes(order.id));
@@ -50,6 +54,9 @@ export default function Shipping() {
     const pack = () => {
         if (!selectedIds.length) return;
         const params = new URLSearchParams({ orders: selectedIds.join(",") });
+        const queueParams = new URLSearchParams(params);
+        if (search) queueParams.set("search", search);
+        navigate(`/shipping?${queueParams}`, { replace: true });
         navigate(`/shipping/orders/${selectedIds[0]}?${params}`);
     };
     return <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
@@ -57,6 +64,10 @@ export default function Shipping() {
             <p className="text-sm text-muted-foreground">Select QA-ready orders first. Pack their products together, then choose the saved FedEx contact for that shipment.</p>
             <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => navigate("/shipping/products")}>Product shipping weights</Button><Button variant="outline" onClick={() => navigate("/shipping/contacts")}>Manage address book</Button></div>
         </div>
+        <Tabs value={tab} onValueChange={value => setParams(current => { const next = new URLSearchParams(current); if (value === "history") next.set("tab", "history"); else next.delete("tab"); return next; }, { replace: true })}>
+            <TabsList aria-label="Shipping views"><TabsTrigger value="ready">Ready orders</TabsTrigger><TabsTrigger value="history">Shipment history</TabsTrigger></TabsList>
+            <TabsContent value="history"><ShipmentHistory /></TabsContent>
+            <TabsContent value="ready" className="space-y-6">
         {query.isPending && <p>Loading shipping queue…</p>}
         {query.isError && <p role="alert">Could not load the shipping queue. <Button onClick={() => void query.refetch()}>Retry</Button></p>}
         {query.data && <>
@@ -73,7 +84,7 @@ export default function Shipping() {
                     <label className="flex items-start gap-3"><input className="mt-1" type="checkbox" aria-label={`Select ${order.order_number}`} checked={selectedIds.includes(order.id)} disabled={!selectable(order) || (selectedIds.length >= 50 && !selectedIds.includes(order.id))} onChange={e => setSelected(current => e.target.checked ? [...new Set([...current, order.id])] : current.filter(id => id !== order.id))} />
                         <span><strong>{order.order_number}</strong><span className="ml-2 text-sm text-muted-foreground">{order.recipient_name || "Recipient not listed"}{order.city ? ` · Order city: ${order.city}` : ""}</span>
                             <span className="mt-1 block text-sm">{order.products.map(product => `${product.quantity} × ${product.name}`).join(" · ") || "No unshipped physical products"}</span>
-                            {order.shipment_id && <span className="mt-1 block text-xs text-muted-foreground">Already included in a saved shipment. Open it to continue.</span>}</span></label>
+                            {order.shipment_id && <span className="mt-1 block text-xs text-muted-foreground">Reserved by a saved shipment. Open the draft to continue, or release it there to select these orders again.</span>}</span></label>
                     <div className="flex flex-wrap items-center gap-2"><Link className="text-sm underline" to={`/orders/${order.id}`}>Order details</Link>
                         {order.shipment_id && <Button size="sm" variant="outline" onClick={() => navigate(`/shipping/orders/${order.shipment_order_id ?? order.id}`)}>Open shipment · {order.shipment_status?.replace(/_/g, " ")}</Button>}
                         <Button size="sm" variant="outline" disabled={handoff.isPending} onClick={() => handoff.mutate(order.id)}>Mark Shipped</Button>
@@ -88,5 +99,7 @@ export default function Shipping() {
             </section>
             <p className="text-xs text-muted-foreground">Mark Shipped records the existing carrier-handoff workflow. Creating a sandbox label leaves that status unchanged.</p>
         </>}
+            </TabsContent>
+        </Tabs>
     </div>;
 }

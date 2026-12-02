@@ -203,3 +203,34 @@ Use the new order-first commit message supplied with the ZIP. If you already
 applied the preceding saved-contact-picker ZIP locally, use the incremental patch
 for that starting point; do not reapply both full patches. Preserve local work and
 resolve patch-check errors before continuing.
+
+
+## December 2 update: draft release, history and 4 × 6 labels
+
+The update targets dev `f5bb3ed92d40f01fe9009baa6a2822cd9ae8302d`. Use the new
+`techhub-shipping-workflow-update.patch` from the matching ZIP after updating dev.
+This patch builds on the shipping features already on dev; do not reapply the
+November shipping packages. It adds no model or database migration and changes no
+private environment values. It also prepares 4 × 6 printable PDFs without scaling
+or clipping label content. A hosting operator must install the updated backend
+requirements in the dev virtualenv before using the crop path: the existing deploy
+script does not install backend dependencies. See the full setup guide for the
+exact command. The Brother driver must use 4 × 6 stock; agent code is unchanged.
+
+Use `docs/setup/shipping-workflow-commit-message.txt` for the commit title
+and description. See the ZIP's `APPLY-SHIPPING-WORKFLOW-UPDATE.md` for exact Git Bash
+commands. The assistant prepares the patch and does not push the application repo.
+
+Acceptance: save a multi-order draft, return to the queue and observe reserved
+checkboxes. Open the draft; cancel release and confirm it is unchanged. Confirm
+release, then remove the former primary order and add another order. Repack and
+quote again. A stale tab must not submit the replacement. Created and uncertain
+shipments must not expose or accept draft release. History should group a batch
+once, find it by a follower's order number or master tracking number, and reopen
+existing labels after handoff. Opening history must not generate labels or print.
+
+PDF acceptance: verify an existing 4 × 6 PDF remains unchanged, a larger blank-margin
+PDF trims safely, and an unsafe/full-page PDF offers the carrier original for
+review instead of an unsafe crop. Then print one real sandbox label on the Brother
+and confirm all edges, address and barcode fit and scan. Synthetic automated PDFs
+do not verify the real FedEx file or physical media.

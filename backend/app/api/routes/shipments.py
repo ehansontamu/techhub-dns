@@ -7,7 +7,7 @@ from pydantic import ValidationError as SchemaError
 
 from app.api.auth_middleware import is_current_user_admin, require_admin, require_auth
 from app.database import get_db
-from app.schemas.shipment import PackingDraft, ProductWeightUpdate, ShipmentCreate, ShipmentCreationRequest
+from app.schemas.shipment import PackingDraft, PackingRelease, ProductWeightUpdate, ShipmentCreate, ShipmentCreationRequest
 from app.services.shipment_service import ShipmentService
 from app.services.shipping_contacts import MAX_CSV_BYTES, import_fedex_contacts, saved_fedex_contacts
 from app.utils.exceptions import ValidationError
@@ -66,6 +66,17 @@ def shipping_queue():
         return jsonify(ShipmentService(db).shipping_queue())
 
 
+@bp.get("/history")
+@require_auth
+def shipment_history():
+    try:
+        page = int(request.args.get("page", "1"))
+    except ValueError as exc:
+        raise ValidationError("Use a positive page number") from exc
+    with get_db() as db:
+        return jsonify(ShipmentService(db).history(page, request.args.get("search", "")))
+
+
 @bp.get("/orders/<order_id>/contacts")
 @require_auth
 def contacts(order_id):
@@ -101,6 +112,15 @@ def save_packing(order_id):
         return jsonify(service.serialize(service.save_draft(order_id, draft, actor()), db))
 
 
+@bp.post("/orders/<order_id>/packing/release")
+@require_auth
+def release_packing(order_id):
+    payload = parse(PackingRelease)
+    with get_db() as db:
+        return jsonify({"order_ids": ShipmentService(db).release_draft(
+            order_id, payload.shipment_id, payload.expected_revision, actor())})
+
+
 @bp.post("/orders/<order_id>/create")
 @require_auth
 def create_shipment(order_id):
@@ -128,8 +148,9 @@ def label(order_id, index):
         shipment = service.get(order_id)
         if not shipment:
             raise ValidationError("Create the shipment first")
-        return send_file(BytesIO(service.label(shipment.id, index)), mimetype="application/pdf",
-                         download_name=f"sandbox-{order_id}-box-{index + 1}.pdf", as_attachment=True)
+        original = request.args.get("original") == "1"
+        return send_file(BytesIO(service.label(shipment.id, index, original=original)), mimetype="application/pdf",
+                         download_name=f"{'carrier-original' if original else 'sandbox-4x6'}-{order_id}-box-{index + 1}.pdf", as_attachment=True)
 
 
 @bp.post("/orders/<order_id>/labels/<int:index>/print")

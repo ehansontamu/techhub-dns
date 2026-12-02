@@ -364,6 +364,45 @@ queue; the existing picklist printer remains separate. Downloads/reprints reuse
 saved labels. Creating labels does not record a real carrier handoff or mark an
 order Delivered. A lost/uncertain carrier response blocks automatic resubmission.
 
+### Drafts and shipment history
+
+Saving packing reserves every order in the draft to prevent duplicate shipments.
+A grey checkbox with **Open shipment · draft** means the order already belongs to
+that saved draft. Open it to continue, or choose **Release draft and reselect
+orders** and confirm **Release draft**. This clears the draft's packing, selected
+recipient and price and returns its members to the ready queue, preselected. Staff
+can then add or remove any order and repack. QA and carrier-handoff records are
+unchanged. An audit snapshot records the released draft. Created, processing and
+uncertain shipments cannot be released this way; this is not a FedEx cancellation.
+
+**Shipping → Shipment history** lists saved drafts, attempts and created labels,
+including shipments whose orders have left the ready queue. Search by any member's
+order number or master tracking number. Each batch appears once with its recipient,
+package count, status and quoted estimate. Open it to continue a draft or download
+and reprint existing labels. The quote is an estimate, not a final billed charge.
+Returning from unsaved packing preserves the order selection for further edits.
+
+### Printable 4 × 6 labels
+
+FedEx is asked for `PAPER_4X6` PDFs. Downloaded printable labels and the Windows
+print agent use the same preparation: correct-size labels remain unchanged;
+blank margins on larger pages are trimmed, and landscape labels are rotated to a
+4 × 6 page. Text and barcode drawing objects remain at original scale. The app
+refuses to cut or shrink content that cannot fit safely, and keeps **Download
+carrier original** available for review. It does not purchase another shipment.
+
+This uses the new `PyMuPDF==1.26.7` backend dependency. The current PythonAnywhere
+deploy script does not install backend requirements. A hosting operator must
+install the updated requirements into the **dev app's backend virtualenv** before
+printing or downloading prepared labels; see the setup guide. App startup and
+original-label downloads remain available if the renderer has not been installed.
+Set the Brother driver's stock size to 4 × 6 and leave the agent at actual-size
+printing (`noscale`); physical fit and barcode scanning still need a test print.
+
+The December update uses the supplied `techhub-shipping-workflow-update.patch`
+and [its detailed commit message](docs/setup/shipping-workflow-commit-message.txt).
+It builds on shipping already on dev; do not reapply the older November package.
+
 ### Apply the package and push it to dev
 
 If you only have the change-files ZIP, first clone this repository and select

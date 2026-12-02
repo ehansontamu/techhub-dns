@@ -1,0 +1,48 @@
+feat(shipping): release drafts, add history and prepare 4x6 labels
+
+Allow staff to return saved draft orders to selection instead of leaving their
+checkboxes permanently reserved. Add a history view for saved shipments after
+orders leave the QA-ready queue.
+
+Draft release and navigation
+- Explain why saved shipment members cannot be selected for another shipment.
+- Add a confirmed Release draft and reselect orders action in the workspace.
+- Release all member reservations and clear packing/recipient/quote together.
+- Preserve QA, handoff state, product weights, contacts and an order audit snapshot.
+- Compare shipment ID, revision and status atomically against concurrent creation.
+- Reject release for created, processing or uncertain outcomes and carrier artifacts.
+- Keep replacement revisions above released drafts and reject stale create requests.
+- Restore selected orders on return, including browser Back before saving.
+
+Shipment history
+- Add authenticated, read-only history with stable newest-first pagination.
+- Search by primary/member order number or master tracking number.
+- Show each batch once, with status, destination, packages and quoted estimate.
+- Reopen drafts or saved labels without creating new FedEx requests or print jobs.
+- Retain access after manual carrier handoff removes an order from the ready queue.
+- Exclude credentials, raw carrier payloads and encoded labels from list responses.
+
+4x6 label preparation
+- Keep correct-size PDFs unchanged and trim larger pages only when all content fits.
+- Rotate landscape labels, retain whitespace and copy original vector objects 1:1.
+- Reject unsafe/malformed labels instead of clipping or shrinking barcode content.
+- Use the same prepared PDF for downloads and the print agent; retain carrier originals.
+- Serialize MuPDF preparation within each threaded web worker.
+- Add PyMuPDF 1.26.7 on the backend; keep existing Windows agent and noscale routing.
+- Load the renderer only for printable downloads so missing installation cannot break startup.
+
+Update README, workflow/setup guide, agent documentation and Git Bash push steps.
+No database migration or private environment change is required. The current dev
+deploy script does not install backend dependencies: a hosting operator must install
+the updated requirements in the dev virtualenv before using prepared labels and
+configure the Brother driver for 4x6 stock. No agent code change is required.
+
+Validation: 148 focused backend tests and 29 frontend tests, lint/build and existing
+error-handler checks passed. Chromium covered unsaved Back navigation, draft release
+cancel/confirm, restored selection, changing the former primary, and history reopen.
+Carrier/browser fixtures and printer calls were mocked; no live FedEx transaction
+or physical printer job was performed.
+
+PDF fixtures verified exact 288x432-point output, byte preservation for existing
+4x6 PDFs, whitespace trimming at different offsets, rotation, text/barcode vector
+preservation, refusal of unsafe content and retention of the original carrier PDF.

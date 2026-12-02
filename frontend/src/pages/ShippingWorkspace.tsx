@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
 import { shippingApi } from "../api/shipping";
@@ -24,6 +24,9 @@ function nextBoxName(boxes: BoxSettings[]) {
 
 function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: string; refresh: () => void }) {
     const { isAdmin } = useAuth();
+    const navigate = useNavigate();
+    const client = useQueryClient();
+    const [releaseConfirm, setReleaseConfirm] = useState(false);
     const shipment = data.shipment;
     const [recipient, setRecipient] = useState<Recipient>(shipment?.draft.recipient ?? data.recipient);
     const units = data.items.flatMap(item => Array.from({ length: item.quantity }, (_, index) => ({ ...item, unit: index + 1, key: `${item.order_id}:${item.product_id}:${index}` })));
@@ -83,6 +86,17 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
             return { name: box.name, use_as_box: box.use_as_box, items: [...counts.values()] };
         }),
     });
+    const release = useMutation({
+        mutationFn: () => shippingApi.releasePacking(orderId, shipment!.id, shipment!.revision),
+        onSuccess: async result => {
+            setReleaseConfirm(false);
+            client.removeQueries({ queryKey: ["shipping-workspace"] });
+            await Promise.all([client.invalidateQueries({ queryKey: ["shipping-queue"] }), client.invalidateQueries({ queryKey: ["shipping-history"] })]);
+            navigate(`/shipping?${new URLSearchParams({ orders: result.order_ids.join(",") })}`);
+            toast.success("Draft released. Change your selection, then pack again.");
+        },
+        onError: (error: unknown) => { setReleaseConfirm(false); refresh(); toast.error(extractApiErrorMessage(error, "Could not release the draft")); },
+    });
     const save = useMutation({
         mutationFn: () => shippingApi.save(orderId, buildPlan(), shipment?.revision ?? 0),
         onSuccess: () => { toast.success("Packing saved. Get the cheapest FedEx price."); setDirty(false); refresh(); },
@@ -103,7 +117,7 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
         onSuccess: () => { toast.success("Prices loaded; the cheapest eligible service is selected"); refresh(); },
         onError: (error: unknown) => toast.error(extractApiErrorMessage(error, "Could not retrieve FedEx prices")),
     });
-    const busy = save.isPending || create.isPending || rates.isPending;
+    const busy = release.isPending || save.isPending || create.isPending || rates.isPending;
     const recipientAllowed = manualOverride ? isAdmin : !!selectedContact && !contactChanged;
     const quote = shipment?.draft.rate_quote;
     const selectedRate = quote?.options.find(option => option.service_type === shipment?.draft.service_type);
@@ -149,11 +163,21 @@ function PackingEditor({ data, orderId, refresh }: { data: Workspace; orderId: s
             {shipment.packages.map(box => <div key={box.index} className="rounded-lg border border-border p-4 space-y-2">
                 <p className="break-words font-medium">{box.name} · {box.shipping_weight_lb} lb · {box.tracking_number}</p>
                 <p className="text-xs text-muted-foreground">{box.print_jobs.map(job => `Print: ${job.status}${job.last_error ? ` — ${job.last_error}` : ""}`).join("; ") || "Not queued"}</p>
-                <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void shippingApi.download(orderId, box.index).catch(error => toast.error(extractApiErrorMessage(error, "Download failed")))}>Download label PDF</Button>
+                <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => void shippingApi.download(orderId, box.index).catch(error => toast.error(extractApiErrorMessage(error, "Download failed")))}>Download 4 × 6 label PDF</Button>
+                    <Button variant="outline" onClick={() => void shippingApi.download(orderId, box.index, true).catch(error => toast.error(extractApiErrorMessage(error, "Download failed")))}>Download carrier original</Button>
                     <Button disabled={reprint.isPending || box.print_jobs.some(job => ["pending", "claimed"].includes(job.status))} onClick={() => reprint.mutate(box.index)}>Reprint saved label</Button></div>
             </div>)}
-            <p className="text-xs text-muted-foreground">A completed print job means the workstation submitted the label to the printer. Check the physical output before applying it. Sandbox testing leaves dock and carrier-handoff records unchanged.</p>
+            <p className="text-xs text-muted-foreground">Printable PDFs use a 4 × 6 page and trim blank margins without shrinking the label. The carrier original is retained for review. A completed print job means the workstation submitted the label to the printer. Check the physical output before applying it. Sandbox testing leaves dock and carrier-handoff records unchanged.</p>
         </section>}
+        {editable && shipment && <section className="space-y-3 rounded-xl border border-border p-5">
+            <h2 className="font-semibold">Change the selected orders</h2>
+            <p className="text-sm text-muted-foreground">This draft reserves its orders. Release it to return them to the queue and add or remove orders. You will need to pack and review the new selection again.</p>
+            <Button variant="outline" disabled={busy} onClick={() => setReleaseConfirm(true)}>Release draft and reselect orders</Button>
+        </section>}
+        <Dialog open={releaseConfirm && editable} onOpenChange={value => { if (!release.isPending) setReleaseConfirm(value); }}><DialogContent>
+            <DialogHeader><DialogTitle>Release this packing draft?</DialogTitle><DialogDescription>This releases all {data.orders.length} order(s) in this draft and clears its packing, recipient selection and price. The orders remain QA-ready and will be selected in the queue so you can add or remove them. No FedEx shipment or label will be cancelled.</DialogDescription></DialogHeader>
+            <DialogFooter><Button variant="outline" disabled={release.isPending} onClick={() => setReleaseConfirm(false)}>Keep draft</Button><Button disabled={busy} onClick={() => release.mutate()}>{release.isPending ? "Releasing draft…" : "Release draft"}</Button></DialogFooter>
+        </DialogContent></Dialog>
         <fieldset disabled={!editable || busy || !data.eligible} className="min-w-0 space-y-6 disabled:opacity-70">
             <section className="rounded-xl border border-border p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">1. Assign products to packages</h2>
@@ -242,9 +266,10 @@ export default function ShippingWorkspace() {
     const orders = params.get("orders") ?? "";
     const contact = params.get("contact") ?? "";
     const query = useQuery({ queryKey: ["shipping-workspace", orderId, orders, contact], queryFn: () => shippingApi.workspace(orderId, orders, contact), refetchInterval: 5000 });
-    return <div className="mx-auto max-w-5xl space-y-6"><Link to="/shipping" className="text-sm underline">← Shipping queue</Link>
+    const queueLink = params.get("from") === "history" ? "/shipping?tab=history" : query.data && !query.data.shipment ? `/shipping?${new URLSearchParams({ orders: query.data.order_ids.join(",") })}` : "/shipping";
+    return <div className="mx-auto max-w-5xl space-y-6"><Link to={queueLink} className="text-sm underline">{params.get("from") === "history" ? "Back to shipment history" : "Back to order selection"}</Link>
         <h1 className="text-2xl font-semibold">Pack & ship {query.data && query.data.orders.length > 1 ? `${query.data.orders.length} orders` : query.data?.order_number ?? "order"}</h1>
         {query.isPending ? <p>Loading shipment…</p> : query.isError ? <p role="alert">Could not load this shipment. <Button onClick={() => void query.refetch()}>Retry</Button></p> :
-            <PackingEditor key={`${orders}-${contact}-${query.data.shipment?.revision ?? 0}-${query.data.shipment?.status ?? "new"}`} data={query.data} orderId={orderId} refresh={() => void client.invalidateQueries({ queryKey: ["shipping-workspace", orderId] })} />}
+            <PackingEditor key={`${orders}-${contact}-${query.data.shipment?.revision ?? 0}-${query.data.shipment?.status ?? "new"}`} data={query.data} orderId={orderId} refresh={() => { void client.invalidateQueries({ queryKey: ["shipping-workspace", orderId] }); void client.invalidateQueries({ queryKey: ["shipping-queue"] }); void client.invalidateQueries({ queryKey: ["shipping-history"] }); }} />}
     </div>;
 }
